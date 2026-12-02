@@ -9,9 +9,9 @@ type Todo = typeof TODO_SET;
 export const RAW_CONFIG = {
   /** Timezone of the day boundary (IANA name). */
   DAY_TIMEZONE: 'UTC' as string | Todo,
-  /** When Lab submissions and upvotes close each day, "HH:MM" in DAY_TIMEZONE. */
+  /** When the Lab stops taking drawings and names each day, "HH:MM" in DAY_TIMEZONE. Voting stays open until the day ends. */
   LAB_CUTOFF_TIME: '23:55' as string | Todo,
-  /** Minimum account age to vote and upvote. */
+  /** Minimum account age to vote, suggest a name and upvote show ideas. 0 means no limit. */
   MIN_ACCOUNT_AGE_DAYS: 0 as number | Todo,
   /** Drawing grid width and height (the mockup shows 16; the developer chose 32 for more detail). */
   LAB_GRID_SIZE: 32 as number | Todo,
@@ -27,8 +27,8 @@ export const RAW_CONFIG = {
   VOTE_COOLDOWN_MINUTES: 5 as number | Todo,
   /**
    * Turn on once Reddit has approved the app to act as the player. Until then, anything done
-   * "as the user" (posting a drawing, posting a reason as a comment, joining the subreddit)
-   * would really be done by the app's own account, so those buttons stay hidden.
+   * "as the user" (joining the subreddit) would really be done by the app's own account, so
+   * the Join button stays hidden.
    */
   USER_ACTIONS_APPROVED: false as boolean,
 };

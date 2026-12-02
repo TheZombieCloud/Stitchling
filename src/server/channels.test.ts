@@ -1,5 +1,5 @@
 // A player-pitched channel end to end: pitch (visible at once), upvotes, a report, launch into a free slot,
-// casting calls, voting, finale, Hall of Fame, off air. Real server code, fake Devvit.
+// days waiting for drawings, voting, the naming finale, Hall of Fame, off air. Real server code, fake Devvit.
 // The config values below are TEST VALUES for this simulation only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -80,11 +80,11 @@ test('a pitched show goes on air, casts, votes, finishes and frees its slot', as
   await assert.rejects(togglePitchUpvote(id), /own show/);
 
   // At the day boundary the most-upvoted idea goes on air as CH 2 (there is one slot here),
-  // starting with a casting call. The other idea waits for the slot.
+  // starting with a day that waits for drawings. The other idea waits for the slot.
   assert.match(await advance(), /launched 1/);
   assert.deepEqual(await onAir(), ['main', 'c2']);
   let post = (await todayPost('c2'))!;
-  assert.ok(fake.posts.some((p) => /CH 2 “Deep-sea creature” · Casting call: draw the lantern/.test(p.title)));
+  assert.ok(fake.posts.some((p) => /CH 2 “Deep-sea creature” · Drawings wanted: draw the lantern/.test(p.title)));
   fake.as('t2_v1', 'voter1', post);
   let s = await getState();
   assert.ok(s.kind === 'day' && s.casting && s.slotName === 'lantern');
@@ -122,9 +122,9 @@ test('a pitched show goes on air, casts, votes, finishes and frees its slot', as
     assert.ok(lab.target?.name === partName, `Lab draws the ${partName}`);
     const spec = lab.def.parts.find((p) => p.key === lab.target!.slot)!;
     const pixels = spec.mask.replace(/1/g, '3');
-    const a = await submitDrawing({ name: `${partName} A`, pitch: '', pixels });
+    const a = await submitDrawing({ name: `${partName} A`, pixels });
     fake.as('t2_art2', 'artist2', post);
-    const b = await submitDrawing({ name: `${partName} B`, pitch: '', pixels: spec.mask.replace(/1/g, '5') });
+    const b = await submitDrawing({ name: `${partName} B`, pixels: spec.mask.replace(/1/g, '5') });
     assert.ok(fake.posts.some((p) => new RegExp(`“${partName} A”: ${partName} for CH 2 “Deep-sea creature”, by u/artist1`).test(p.title)), 'a player show’s drawings are posts too');
     await advance(); // casting -> voting on the same post
     fake.as('t2_v1', 'voter1', post);
@@ -143,14 +143,17 @@ test('a pitched show goes on air, casts, votes, finishes and frees its slot', as
   await castAndVote('fins');
   await castAndVote('teeth');
 
-  // Finale: Ascend, then the channel goes off air into the Hall of Fame.
+  // Finale: the creature is named. Nobody suggests one, so a starter name wins with two voters.
+  // Then the channel goes off air into the Hall of Fame.
   post = (await todayPost('c2'))!;
   fake.as('t2_v1', 'voter1', post);
   s = await getState();
-  assert.ok(s.kind === 'day' && s.slot === null && s.history.length === 3);
-  for (const v of ['t2_v1', 't2_v2', 't2_v3']) {
+  assert.ok(s.kind === 'day' && s.slot === null && s.history.length === 3 && s.options.length === 2);
+  const starter = s.kind === 'day' ? s.options[0]! : '';
+  const starterName = s.kind === 'day' ? (s.parts[starter]?.name ?? '') : '';
+  for (const v of ['t2_v1', 't2_v2']) {
     fake.as(v, v.slice(3), post);
-    await castVote('ascend');
+    await castVote(starter);
   }
   // CH 2 goes off air, and in the same tick the idea with no upvotes takes the free slot.
   assert.match(await advance(), /c2: finished season 1, off air/);
@@ -162,9 +165,17 @@ test('a pitched show goes on air, casts, votes, finishes and frees its slot', as
   fake.as(MOD, 'themod');
   await reviewPitch(bad, 'reject');
   assert.equal((await modQueue()).pitches.length, 0);
-  assert.ok(fake.posts.some((p) => /Hall of Fame: CH 2 “Deep-sea creature” was Ascended/.test(p.title)));
+  assert.ok(fake.posts.some((p) => p.title === `Hall of Fame: “${starterName}”, CH 2 “Deep-sea creature”, takes the crown`), 'the first finished creature takes the crown');
   const hall = [...fake.dump.zsets.get('hall')!.keys()].map((k) => JSON.parse(k));
   assert.equal(hall[0].def.title, 'Deep-sea creature');
+  assert.deepEqual([hall[0].name, hall[0].voters], [starterName, 2]);
+  // The crown stays with it until a later creature's naming day draws more voters.
+  const { claimCrown, getChampion } = await import('./core/crown.ts');
+  const fewer = await claimCrown('main', 7, 'Latecomer', 2);
+  assert.deepEqual([fewer.took, fewer.holder.name], [false, starterName], 'as many voters is not enough');
+  const more = await claimCrown('main', 8, 'Crowd Pleaser', 3);
+  assert.deepEqual([more.took, more.holder.name, more.before?.name], [true, 'Crowd Pleaser', starterName]);
+  assert.equal((await getChampion())?.voters, 3);
   assert.equal(hall[0].credits.length, 3);
   assert.equal(Object.keys(hall[0].creature).length, 3);
 });

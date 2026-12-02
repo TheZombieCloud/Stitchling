@@ -19,15 +19,12 @@ export type Part = {
   createdAt: number;
   createdSeason: number;
   createdDay: number;
-  pitch: string;
   isLibrary: boolean;
-  checked: boolean;
-  upvotes: number;
-  impressions: number;
 };
 
-const STATUSES: readonly PartStatus[] = ['pending', 'approved', 'rejected', 'used', 'expired'];
-const toStatus = (v: string | undefined): PartStatus => STATUSES.find((s) => s === v) ?? 'pending';
+const STATUSES: readonly PartStatus[] = ['approved', 'rejected', 'used', 'expired'];
+// a record with no readable status is treated as out of the running
+const toStatus = (v: string | undefined): PartStatus => STATUSES.find((s) => s === v) ?? 'rejected';
 
 export const getPart = async (id: string): Promise<Part | null> => {
   const h = await redis.hGetAll(K.part(id));
@@ -45,11 +42,7 @@ export const getPart = async (id: string): Promise<Part | null> => {
     createdAt: num(h.createdAt),
     createdSeason: num(h.createdSeason),
     createdDay: num(h.createdDay),
-    pitch: h.pitch ?? '',
     isLibrary: h.isLibrary === '1',
-    checked: h.checked === '1',
-    upvotes: num(h.upvotes),
-    impressions: num(h.impressions),
   };
 };
 
@@ -85,11 +78,7 @@ export const savePart = async (p: Part) => {
     createdAt: String(p.createdAt),
     createdSeason: String(p.createdSeason),
     createdDay: String(p.createdDay),
-    pitch: p.pitch,
     isLibrary: p.isLibrary ? '1' : '0',
-    checked: p.checked ? '1' : '0',
-    upvotes: String(p.upvotes),
-    impressions: String(p.impressions),
   });
 };
 
@@ -123,7 +112,7 @@ export const isLive = async (p: Part): Promise<boolean> => {
   return false;
 };
 
-/** Approved, unused player drawings for a channel's (season, slot). */
+/** Player drawings waiting for the vote on a channel's (season, slot). */
 export const labPool = async (c: string, season: number, slot: string): Promise<Part[]> =>
   (await getParts(await zAll(K.lab(c, season, slot)))).filter((p) => p.status === 'approved' && !p.isLibrary);
 
@@ -155,7 +144,7 @@ export const getLibraryRecord = async (id: string) => parseLibrary(await redis.h
 
 export const setLibraryRecord = (id: string, rec: LibraryRecord) => redis.hSet(K.library, { [id]: JSON.stringify(rec) });
 
-/** Adds a part to the main show's library (approved and checked by definition). */
+/** Adds a part to the main show's starter library. */
 export const addLibraryPart = async (slot: string, name: string, pixels: string, authorId: string, authorName: string) => {
   const id = await newPartId();
   await savePart({
@@ -171,11 +160,7 @@ export const addLibraryPart = async (slot: string, name: string, pixels: string,
     createdAt: Date.now(),
     createdSeason: 0,
     createdDay: 0,
-    pitch: '',
     isLibrary: true,
-    checked: true,
-    upvotes: 0,
-    impressions: 0,
   });
   await setLibraryRecord(id, { slot, wins: 0, matchups: 0, retired: false });
   return id;

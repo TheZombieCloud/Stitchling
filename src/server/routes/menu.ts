@@ -22,7 +22,7 @@ menu.post('/start-season', async (c) => {
   }
 });
 
-// Mods: opens today's post, where moderators get the "Review drawings" button.
+// Mods: opens today's post, where moderators get the "Review" link (show ideas and suggested names).
 menu.post('/review', async (c) => {
   const url = await todayPostUrl();
   if (!url) return c.json<UiResponse>(toast('Start the season first', false));
@@ -54,6 +54,21 @@ menu.post('/advance-day', async (c) => {
   }
 });
 
+// Mods, for testing: delete every post the app made and wipe the game (asks first, and wants RESET typed).
+menu.post('/reset', (c) =>
+  c.json<UiResponse>({
+    showForm: {
+      name: 'resetAll',
+      form: {
+        title: 'Reset Stitchling?',
+        description: 'This deletes every Stitchling post in this subreddit (daily votes, drawings, Hall of Fame, leaderboard) and wipes every creature, drawing, show, streak and win, including the flair Stitchling gave each player. It cannot be undone.',
+        acceptLabel: 'Delete everything',
+        fields: [{ type: 'string', name: 'confirm', label: 'Type RESET to confirm', required: true }],
+      },
+    },
+  })
+);
+
 // Anyone: what Stitchling stores about them, and removing it (asks first).
 menu.post('/delete-my-data', async (c) => {
   const v = viewer();
@@ -63,7 +78,7 @@ menu.post('/delete-my-data', async (c) => {
       name: 'deleteMyData',
       form: {
         title: 'Delete your Stitchling data?',
-        description: `This removes u/${v.name}'s streak, wins, badges and streak flair. Votes already counted and drawings already on the creature stay, without your stats.`,
+        description: `This removes u/${v.name}'s streak, days voted, wins, crowns and flair. Votes already counted and drawings already on the creature stay, without your stats.`,
         acceptLabel: 'Delete my data',
         fields: [],
       },

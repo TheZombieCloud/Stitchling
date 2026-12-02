@@ -1,53 +1,58 @@
 import { redis } from '@devvit/web/server';
 
 /*
- * Redis keys (docs/SPEC.md section 5, extended for channels). The app runs on one
- * subreddit. Each channel (the main show, "main", and player channels "c1", "c2", …) has
- * its own creature and schedule, so the spec's per-game keys are prefixed with ch:{c}:.
- * {s} season, {d} day in season, {u} user id (t2_…).
+ * Redis keys. The app runs on one subreddit. Each channel (the main show, "main", and player
+ * channels "c2", "c3", …) has its own creature and schedule, so per-game keys are prefixed
+ * with ch:{c}:. {s} season, {d} day in season, {r} round, {u} user id (t2_…).
  *
- * Devvit Redis has no lists and no plain sets (docs: capabilities/server/redis.md), so the
- * spec's "list" keys are sorted sets ordered by score, and "set" keys are hashes of id -> '1'.
+ * Devvit Redis has no lists, no plain sets and no way to list keys, so lists are sorted sets
+ * ordered by score, sets are hashes of id -> '1', and the reset (reset.ts) walks every key
+ * it can derive from the ones below.
  *
  * Per channel (prefix ch:{c}:)
  *   meta                    hash   currentSeason, currentDay, dayState, basePatternId, ended
- *   season:{s}              hash   base (base pattern id)
+ *   season:{s}              hash   base (the code-drawn body's pattern id; player shows use it as their body)
  *   creature:{s}            hash   slot key -> partId
  *   hist:{s}                zset   snapshot JSON -> day
- *   day:{s}:{d}             hash   slot, options (JSON list of part ids), postId, resultCommentId, status,
- *                                  casting, date, round
+ *   day:{s}:{d}             hash   slot, options (JSON list of part ids; on a finale, of suggested names), postId,
+ *                                  resultCommentId, status, casting, date, round
  *   votes:{s}:{d}           hash   userId -> the option their last vote went to
  *   voteCount:{s}:{d}       hash   userId -> votes they cast that day
  *   voteAt:{s}:{d}          hash   userId -> when they last voted (ms)
- *   tally:{s}:{d}           hash   option id (a part id, or fossilize / ascend) -> votes
+ *   tally:{s}:{d}           hash   option id (a part id; on a finale, a name's id) -> votes
  *   lab:{s}:{slot}          zset   partId of each drawing waiting for that part's vote
+ *   named:{s}               hash   userId -> the name they suggested for that season's creature (one each)
  *   artists:{s}             hash   non-developer artistId -> '1'
  *   seasonWins:{s}          hash   artistId -> parts of theirs that won
  *   resolved:{s}:{d}:{r}    string '1' once that day and round is resolved
- *   resolveStep:{s}:{d}:{r} hash   which resolve steps are done
+ *   resolveStep:{s}:{d}:{r} hash   which resolve steps are done (and the winner, and what happened to the crown)
+ *   resolveLock:{s}:{d}:{r} string short-lived: one resolve at a time
+ *   liveCheck:{s}:{d}       string short-lived: the day's drawings were checked for removed posts recently
  *   stats:{s}:{d}           hash   analytics counters (stats.ts)
  *
  * Global
- *   channel:{c}             string ChannelDef JSON (player channels; main is built from the spec)
+ *   channel:{c}             string ChannelDef JSON (player channels; main is built in code)
  *   onAir                   zset   channelId -> channel number
  *   pitch:{id}              hash   title, specs (JSON), authorId, authorName, status, createdAt, upvotes, channel
  *   pitchUp:{id}            hash   userId -> '1'
  *   pitchReports:{id}       hash   userId -> '1' (who reported a show idea)
  *   pitchReported           zset   pitchId -> number of reports, until a moderator decides
- *   board:post              string the pinned leaderboard post's id
- *   pitches                 zset   approved pitchId -> upvotes
- *   user:{u}                hash   name, streak, lastVotedDay, artistWins, badges, createdAt, flairOurs, votedAt
+ *   pitches                 zset   pitchId -> upvotes, for every idea not yet on air
+ *   user:{u}                hash   name, streak, lastVotedDay, daysVoted, artistWins, badges (crowns), createdAt,
+ *                                  joined, flairOurs, flairColour
+ *   tuned:{u}               string "channel|postId": the show they flipped to on a post
+ *   modCache:{u}            string short-lived: whether they are a moderator
  *   part:{id}               hash   channel, authorId, authorName, name, pixels, season, slot, status, createdAt,
- *                                  createdSeason, createdDay, pitch, isLibrary, checked, upvotes, impressions
- *   labUp:{partId}          hash   userId -> '1'
- *   labImp:{partId}         hash   userId -> last day counted
- *   reports:{partId}        hash   userId -> '1' (who reported a drawing)
- *   reported                zset   partId -> number of reports, until a moderator decides
+ *                                  createdSeason, createdDay, isLibrary, drawingPost (the drawing's Reddit post).
+ *                                  A suggested name is a part too, with slot 'name' and no picture.
+ *   library                 hash   partId -> JSON { slot, wins, matchups, retired } (main show starter parts)
+ *   hall                    zset   finished creature JSON -> time
+ *   champion                string JSON { c, s, name, voters }: the finished creature that holds the crown
+ *   board:post              string the pinned Leaderboard and Hall of Fame post's id
  *   board:streaks           zset   userId -> streak when they last voted
  *   board:artists           zset   userId -> parts of theirs stitched on, all time
- *   library                 hash   partId -> JSON { slot, wins, matchups, retired } (main show only)
- *   hall                    zset   entry JSON -> time
- *   mine:{u}                zset   partId -> created time
+ *   pinned:day              string the main show's daily post that is pinned right now
+ *   posts                   zset   postId -> time, for every post the app made (so a reset can delete them)
  *   postRef:{postId}        string JSON: { kind: 'day', c, s, d } | { kind: 'hall', c, s } | { kind: 'drawing', partId } | { kind: 'board' }
  *   seq:part, seq:channel, seq:pitch   counters
  */
@@ -71,6 +76,10 @@ export const K = {
   resolveStep: (c: string, s: number, d: number, r: number) => ch(c, `resolveStep:${s}:${d}:${r}`),
   resolveLock: (c: string, s: number, d: number, r: number) => ch(c, `resolveLock:${s}:${d}:${r}`),
   stats: (c: string, s: number, d: number) => ch(c, `stats:${s}:${d}`),
+  /** string, short-lived: set while the day's drawings were checked for removed posts recently. */
+  liveCheck: (c: string, s: number, d: number) => ch(c, `liveCheck:${s}:${d}`),
+  /** hash userId -> the name they suggested for that season's creature (one each). */
+  named: (c: string, s: number) => ch(c, `named:${s}`),
 
   channel: (c: string) => `channel:${c}`,
   onAir: 'onAir',
@@ -79,21 +88,21 @@ export const K = {
   pitchReports: (id: string) => `pitchReports:${id}`,
   pitchReported: 'pitchReported',
   boardPost: 'board:post',
+  /** string: the main show's daily post that is pinned right now. */
+  pinnedDay: 'pinned:day',
   pitches: 'pitches',
   user: (u: string) => `user:${u}`,
   /** string "channel|postId": the show a viewer flipped to on a post, so the Lab opened from it follows. */
   tuned: (u: string) => `tuned:${u}`,
   part: (id: string) => `part:${id}`,
-  labUp: (id: string) => `labUp:${id}`,
-  labImp: (id: string) => `labImp:${id}`,
-  reports: (partId: string) => `reports:${partId}`,
-  reported: 'reported',
   boardStreaks: 'board:streaks',
   boardArtists: 'board:artists',
   library: 'library',
   hall: 'hall',
-  mine: (u: string) => `mine:${u}`,
+  /** string JSON { c, s, name, voters }: the finished creature that holds the crown. */
+  champion: 'champion',
   postRef: (postId: string) => `postRef:${postId}`,
+  posts: 'posts',
   seqPart: 'seq:part',
   seqChannel: 'seq:channel',
   seqPitch: 'seq:pitch',
@@ -138,4 +147,9 @@ export const getPostRef = async (postId: string | undefined): Promise<PostRef | 
   return null;
 };
 
-export const setPostRef = (postId: string, ref: PostRef) => redis.set(K.postRef(postId), JSON.stringify(ref));
+export const isPostId = (id: string): id is `t3_${string}` => id.startsWith('t3_');
+
+export const setPostRef = async (postId: string, ref: PostRef) => {
+  await redis.set(K.postRef(postId), JSON.stringify(ref));
+  await redis.zAdd(K.posts, { member: postId, score: Date.now() });
+};

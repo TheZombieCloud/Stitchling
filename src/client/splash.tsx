@@ -4,7 +4,9 @@ import { createRoot } from 'react-dom/client';
 import { navigateTo, requestExpandedMode, showToast } from '@devvit/web/client';
 import type { BoardResponse, BoardRow, DayState, HallEntry, PartView, ShowLink, Snapshot, StateResponse, VoteResponse } from '../shared/api';
 import { finaleDay, MAIN, partForDay, specFor, type ChannelDef } from '../shared/channel';
-import { call } from './api';
+import { getConfig } from '../shared/config';
+import { NAME_MAX, tidyName } from '../shared/rules';
+import { call, copyToShare } from './api';
 import { appReady, interact, journeyEnded, journeyHeaders, startJourney } from './journey';
 import { Creature, PartPreview, partsOf, Timelapse, type Parts } from './pixels';
 
@@ -17,18 +19,16 @@ import { Creature, PartPreview, partsOf, Timelapse, type Parts } from './pixels'
  * Every drawing for today's part is in the vote. They sit in a strip you swipe sideways,
  * leaders first; the creature tries on whichever one is in the middle, and the one button
  * votes for it (greyed out, counting down, while they wait). A player gets a vote every few
- * minutes and can spend each on any drawing.
+ * minutes and can spend each on any drawing but their own.
+ *
+ * The finale works the same way, with names in place of drawings: players suggest names for
+ * the finished creature and vote on them. The finished creature whose finale drew the most
+ * voters holds the crown.
  * The drawing with the most votes is stitched on.
  *
  * Every show on air is a channel in the row under the top bar, the main show as channel 1:
  * tapping one flips this post to that show, to vote on it right here.
  */
-
-/** The finale's two options, by their option id. */
-const FINALE: Record<string, { name: string; line: string; tint: 'stone' | 'gold' }> = {
-  fossilize: { name: 'Fossilize', line: 'Turn it to stone', tint: 'stone' },
-  ascend: { name: 'Ascend', line: 'Turn it to gold', tint: 'gold' },
-};
 
 /** Time left in plain words: "5h 12m", "12m", "45s". */
 const useCountdown = (ms: number) => {
@@ -53,7 +53,7 @@ const useNow = () => {
   return now;
 };
 
-const BUG_LABEL = { ended: 'Ended', hall: 'Hall of fame', drawing: 'Player drawing', soon: 'Coming soon', wanted: 'Drawings wanted', board: 'Leaderboard' } as const;
+const BUG_LABEL = { ended: 'Ended', hall: 'Hall of Fame', drawing: 'Player drawing', soon: 'Coming soon', wanted: 'Drawings wanted', board: 'Leaderboard' } as const;
 const channelName = (def: ChannelDef | null) => (!def || def.id === MAIN ? 'Stitchling TV' : `CH ${def.number}`);
 
 const Bug = ({ mode, day, note, def, brand = true }: { mode: 'live' | keyof typeof BUG_LABEL; day?: string; note?: string; def?: ChannelDef | null; brand?: boolean }) => (
@@ -68,7 +68,7 @@ const Bug = ({ mode, day, note, def, brand = true }: { mode: 'live' | keyof type
 
 /**
  * Every show on air as a row of channels, the main show first. Tapping one flips the post to
- * it; a tick marks the ones you've voted on today. The last key opens the Lab to pitch a new one.
+ * it; a tick marks the ones you've voted on today. The last key opens the Shows screen to pitch a new one.
  */
 const Channels = ({ lineup, current, votedHere, onTune }: { lineup: ShowLink[]; current: string; votedHere: boolean; onTune: (id: string) => void }) => (
   <div className="chans" role="tablist" aria-label="Shows on now">
@@ -161,6 +161,7 @@ const newsItems = (st: DayState): ReactNode[] => {
           Also on: <b>CH {l.number} {l.title}</b>, {l.casting ? 'drawings wanted' : l.day >= l.days ? 'finale today' : `day ${l.day}`}
         </>
       );
+  if (st.slotName && st.labTarget) items.push(<>Think you can do better? <b>Draw a {st.slotName}</b> in the Lab and it joins this vote</>);
   items.push(<>Got an idea for a creature? Tap <b>+ New</b></>);
   return items;
 };
@@ -175,22 +176,28 @@ const creditItems = (def: ChannelDef, history: Snapshot[], parts: Record<string,
     );
   });
 
+/** When a day ends, in words: "midnight UTC". */
+const dayEnd = () => {
+  const zone = getConfig().DAY_TIMEZONE;
+  return zone === 'UTC' ? 'midnight UTC' : `midnight (${zone})`;
+};
+
 /** The three things a new player needs to know, on top of the post until dismissed. */
 const Help = ({ onClose }: { onClose: () => void }) => (
   <div className="help" role="dialog" aria-label="How it works">
     <h2>How it works</h2>
     <ol>
       <li>
-        <b>Vote.</b> Swipe through today&apos;s drawings and vote for the one you like. You get a new vote every few minutes. Whichever has the most at midnight gets stitched on for good.
+        <b>Vote.</b> Swipe through today&apos;s drawings and vote for the one you like. You get a new vote every {getConfig().VOTE_COOLDOWN_MINUTES} minutes, but not for your own drawing. Whichever has the most at {dayEnd()} gets stitched on for good.
       </li>
       <li>
-        <b>Draw.</b> Every part is drawn by a player. Draw tomorrow&apos;s in the Lab and it&apos;s in tomorrow&apos;s vote.
+        <b>Draw.</b> Players draw the parts. Draw today&apos;s or tomorrow&apos;s in the Lab and it goes into that vote.
       </li>
       <li>
-        <b>Finish.</b> Once the last part is on, the sub votes to turn the creature to stone or gold. Then a new one starts.
+        <b>Finish.</b> Once the last part is on, the sub names the creature. The one whose naming day gets the most voters holds the crown. Then a new one starts.
       </li>
     </ol>
-    <p className="soft small">Vote every day to build a streak. It shows up as your flair here.</p>
+    <p className="soft small">Your flair here shows your streak 🔥, winning drawings 🏆 and crowns ⭐. The more days you vote, the higher its rank and the brighter its colour.</p>
     <button className="cta" onClick={onClose}>
       Got it
     </button>
@@ -286,7 +293,7 @@ const mmss = (ms: number) => {
 
 const labLabel = (st: DayState) => {
   const t = st.labTarget;
-  if (!t) return 'Pitch your own show';
+  if (!t) return '';
   if (t.nextSeason) return `Draw the next creature's ${t.name}`;
   return st.casting ? `Draw the ${t.name}` : `Draw tomorrow's ${t.name}`;
 };
@@ -313,7 +320,47 @@ const CastingDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void
   </div>
 );
 
-const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void }) => {
+/** The finale: suggest a name for the finished creature. It joins the vote at once. */
+const NamePanel = ({ show, onClose, onDone }: { show: string; onClose: () => void; onDone: () => void }) => {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const tidy = tidyName(name);
+  const send = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      interact('suggest_name');
+      await call('name', { name: tidy, c: show });
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Try again');
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="help" role="dialog" aria-label="Suggest a name">
+      <h2>Name it</h2>
+      <p className="soft">One name each, up to {NAME_MAX} letters. It goes into today&apos;s vote straight away, and you can&apos;t vote for your own.</p>
+      <div className="field">
+        <label htmlFor="creature-name">Your name for the creature</label>
+        <input id="creature-name" maxLength={NAME_MAX} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sir Wobbles" autoComplete="off" />
+      </div>
+      {error && <div className="err">{error}</div>}
+      <span className="grow" />
+      <button className="cta" disabled={!tidy || busy} onClick={() => void send()}>
+        {tidy ? `Suggest “${tidy}”` : 'Type a name'}
+      </button>
+      <div className="links">
+        <button className="link" onClick={onClose}>
+          Back to the vote
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const OpenDay = ({ st, onTune, onReload }: { st: DayState; onTune: (id: string) => void; onReload: () => void }) => {
   const [order, setOrder] = useState(st.options);
   const [standing, setStanding] = useState(st.standing);
   const [focus, setFocus] = useState(st.me.last ?? st.options[0] ?? '');
@@ -321,6 +368,8 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
   // when this player may vote again
   const [readyAt, setReadyAt] = useState(() => Date.now() + st.me.voteIn);
   const [streak, setStreak] = useState(st.me.streak);
+  const [crown, setCrown] = useState(st.crown);
+  const [naming, setNaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [joined, setJoined] = useState(st.me.joined);
@@ -330,9 +379,10 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
   const finale = st.slot === null;
   const canVote = st.me.loggedIn && st.me.tooYoungDays === null;
   const wait = Math.max(0, readyAt - now);
-  const ready = canVote && wait === 0 && st.status === 'open';
+  // (the Lab closes a few minutes before the day ends; the vote stays open until it does)
+  const ready = canVote && wait === 0 && st.status !== 'closed';
 
-  const nameOf = (id: string) => (finale ? FINALE[id]?.name : st.parts[id]?.name) ?? '';
+  const nameOf = (id: string) => st.parts[id]?.name ?? '';
 
   // Whichever card sits in the middle of the strip is the one the creature tries on.
   const onScroll = () => {
@@ -381,6 +431,7 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
       setStreak(r.streak);
       setStanding(r.standing);
       setOrder(r.options);
+      setCrown(r.crown);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Try again');
     } finally {
@@ -405,36 +456,36 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
   const stageParts: Parts = !finale && st.slot && tried ? { ...base, [st.slot]: tried.pixels } : base;
 
   // One line of context: how many drawings there are, or (once you've voted) that it counted.
-  const kicker = votes > 0 ? `${votes} ${votes === 1 ? 'vote' : 'votes'} from you today${streak > 1 ? ` · ${streak}-day streak` : ''}` : finale ? 'The creature is finished. One last vote' : order.length > 2 ? `${order.length} drawings · swipe to see them all` : showLine(st.def);
-  const headline = finale ? 'Stone or gold?' : `Pick its ${st.slotName}`;
+  // On the finale that line is the crown: how many have voted, and how many it takes to win it.
+  const crownLine = !crown ? '' : crown.holder ? `${crown.voters} voted · more than ${crown.toBeat} takes the crown from ${crown.holder}` : `${crown.voters} voted · the first finished creature takes the crown`;
+  const kicker = finale && crown ? crownLine : votes > 0 ? `${votes} ${votes === 1 ? 'vote' : 'votes'} from you today${streak > 1 ? ` · ${streak}-day streak` : ''}` : order.length > 2 ? `${order.length} drawings · swipe to see them all` : showLine(st.def);
+  const headline = finale ? 'Name it' : `Pick its ${st.slotName}`;
   // After a vote, drawing gets a button of its own next to the vote button.
   const drawBeside = canVote && votes > 0 && !!st.labTarget;
+  // a player can't vote for their own drawing
+  const mine = st.me.own.includes(focus);
 
   return (
     <div className="tv">
       <Bug mode="live" day={dayLabel(st.def, st.day)} note={`${clock} left`} brand={false} />
       <Channels lineup={st.lineup} current={st.def.id} votedHere={votes > 0} onTune={onTune} />
       <div className="stage">
-        <Creature def={st.def} n={st.n} base={st.base} parts={stageParts} size={192} tint={finale ? (FINALE[focus]?.tint ?? 'none') : 'none'} />
-        {!finale && tried && <span className="tag gold">Trying on: {tried.name}</span>}
+        <Creature def={st.def} n={st.n} base={st.base} parts={stageParts} size={192} />
+        {tried && <span className="tag gold">{finale ? `“${tried.name}”` : `Trying on: ${tried.name}`}</span>}
       </div>
       <Third kicker={kicker} headline={headline} credits={finale ? creditItems(st.def, st.history, st.parts) : newsItems(st)} />
       <div className={`strip ${order.length <= 2 ? 'few' : ''}`} ref={strip} onScroll={onScroll}>
         {order.map((id, i) => {
-          const part = finale ? undefined : st.parts[id];
+          const part = st.parts[id];
+          const own = st.me.own.includes(id);
           return (
-            <button key={id} data-id={id} className={`pick ${id === focus ? 'on' : ''}`} onClick={() => (setFocus(id), centre(id, true))} aria-label={`${nameOf(id)}${part ? ` by ${who(part)}` : ''}, place ${i + 1}`} aria-pressed={id === focus}>
+            <button key={id} data-id={id} className={`pick ${id === focus ? 'on' : ''}`} onClick={() => (setFocus(id), centre(id, true))} aria-label={`${nameOf(id)}${part && !finale ? ` by ${who(part)}` : ''}, place ${i + 1}`} aria-pressed={id === focus}>
               <span className="place">{i + 1}</span>
-              <span className="thumb">
-                {finale ? (
-                  <Creature def={st.def} n={st.n} base={st.base} parts={base} size={40} tint={FINALE[id]?.tint ?? 'none'} />
-                ) : (
-                  part && <PartPreview spec={specFor(st.def, part.slot)} part={part} size={40} tight />
-                )}
-              </span>
+              {/* a name has no picture */}
+              {!finale && <span className="thumb">{part && <PartPreview spec={specFor(st.def, part.slot)} part={part} size={40} tight />}</span>}
               <span className="txt">
                 <span className="nm clip">{nameOf(id)}</span>
-                <span className="by clip">{finale ? FINALE[id]?.line : who(part)}</span>
+                <span className="by clip">{finale ? (own ? 'Your name' : part?.artist ? `u/${part.artist}` : 'a starter name') : own ? 'Your drawing' : who(part)}</span>
                 <span className="share">
                   <i style={{ width: `${Math.max(6, (standing[id] ?? 0) * 100)}%` }} />
                 </span>
@@ -449,8 +500,8 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
         the thing to do next), outlined once they can vote again.
       */}
       <div className={drawBeside ? 'duo' : undefined}>
-        <button className="cta" disabled={!ready || busy} onClick={() => void cast()}>
-          {!st.me.loggedIn ? 'Log in to vote' : !canVote ? `Accounts need to be ${st.me.minAgeDays} days old` : wait > 0 ? `Vote again in ${mmss(wait)}` : st.status !== 'open' ? 'Voting has closed' : `Vote for ${nameOf(focus)}`}
+        <button className="cta" disabled={!ready || busy || mine} onClick={() => void cast()}>
+          {!st.me.loggedIn ? 'Log in to vote' : !canVote ? `Accounts need to be ${st.me.minAgeDays} days old` : wait > 0 ? `Vote again in ${mmss(wait)}` : st.status === 'closed' ? 'Voting has closed' : mine ? 'That one’s yours. Pick another' : `Vote for ${finale ? `“${nameOf(focus)}”` : nameOf(focus)}`}
         </button>
         {drawBeside && (
           <button className={`cta ${wait > 0 ? '' : 'alt'}`} onClick={(e) => openLab(e, 'after_vote')}>
@@ -460,6 +511,11 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
       </div>
       {error && <div className="err">{error}</div>}
       <Links st={st}>
+        {finale && canVote && !st.me.named && st.status === 'open' && (
+          <button className="link" onClick={() => setNaming(true)}>
+            Suggest a name
+          </button>
+        )}
         {!drawBeside && st.labTarget && (
           <button className="link" onClick={(e) => openLab(e, canVote ? 'before_vote' : 'cannot_vote')}>
             {labLabel(st)}
@@ -471,6 +527,7 @@ const OpenDay = ({ st, onTune }: { st: DayState; onTune: (id: string) => void })
           </button>
         )}
       </Links>
+      {naming && <NamePanel show={st.def.id} onClose={() => setNaming(false)} onDone={onReload} />}
     </div>
   );
 };
@@ -479,16 +536,17 @@ const ClosedDay = ({ st }: { st: DayState }) => {
   const r = st.result;
   const finale = st.slot === null;
   const w = r && !r.rolledOver ? r.winner : null;
-  const nameOf = (id: string) => (finale ? FINALE[id]?.name : st.parts[id]?.name) ?? '';
+  const nameOf = (id: string) => st.parts[id]?.name ?? '';
+  const crown = finale && w ? st.crown : null;
   return (
     <div className="tv">
       <Bug mode="ended" day={dayLabel(st.def, st.day)} def={st.def} />
       <div className="stage">
-        <Creature def={st.def} n={st.n} base={st.base} parts={partsOf(st.creature, st.parts)} size={192} tint={finale && w ? (FINALE[w]?.tint ?? 'none') : 'none'} />
+        <Creature def={st.def} n={st.n} base={st.base} parts={partsOf(st.creature, st.parts)} size={192} tint={crown ? (crown.took ? 'gold' : 'stone') : 'none'} />
       </div>
       <Third
-        kicker={st.def.id === MAIN ? `Day ${st.day} result` : `${st.def.title} · day ${st.day} result`}
-        headline={st.casting ? 'The drawings are in' : !w ? 'Nobody voted, so it ran again' : finale ? `It was turned to ${w === 'fossilize' ? 'stone' : 'gold'}` : `${nameOf(w)} won the ${st.slotName}`}
+        kicker={crown ? (crown.took ? `${crown.voters} voted · it takes the crown` : `${crown.voters} voted · ${crown.holder ?? 'the champion'} keeps the crown`) : st.def.id === MAIN ? `Day ${st.day} result` : `${st.def.title} · day ${st.day} result`}
+        headline={st.casting ? 'The drawings are in' : !w ? 'Nobody voted, so it ran again' : finale ? `It’s named “${nameOf(w)}”` : `${nameOf(w)} won the ${st.slotName}`}
         {...(finale ? { credits: creditItems(st.def, st.history, st.parts) } : {})}
       />
       {w && r && (
@@ -497,7 +555,7 @@ const ClosedDay = ({ st }: { st: DayState }) => {
             <li key={t.id} className={t.id === w ? 'won' : ''}>
               <span className="place">{i + 1}</span>
               <span className="nm clip">{nameOf(t.id)}</span>
-              {!finale && <span className="by clip">{who(st.parts[t.id])}</span>}
+              <span className="by clip">{finale ? (st.parts[t.id]?.artist ? `u/${st.parts[t.id]?.artist}` : 'a starter name') : who(st.parts[t.id])}</span>
               <b>{t.share}%</b>
             </li>
           ))}
@@ -528,14 +586,14 @@ const HallView = ({ st }: { st: Extract<StateResponse, { kind: 'hall' }> }) => {
       <Bug mode="hall" def={e?.def ?? null} />
       <div className="stage">
         {e ? (
-          <Timelapse def={e.def} n={st.n} base={e.base} frames={e.history.map((h) => h.creature)} parts={st.parts} size={192} tint={e.outcome === 'ascend' ? 'gold' : 'stone'} />
+          <Timelapse def={e.def} n={st.n} base={e.base} frames={e.history.map((h) => h.creature)} parts={st.parts} size={192} tint={e.crowned ? 'gold' : 'stone'} />
         ) : (
           <div className="note">No creature is finished yet.</div>
         )}
       </div>
       <Third
-        kicker={e ? `A finished creature, turned to ${e.outcome === 'ascend' ? 'gold' : 'stone'}` : 'Hall of Fame'}
-        headline={e ? (e.def.id === MAIN ? `Season ${e.season}, made by the sub` : e.def.title) : 'The Hall is empty'}
+        kicker={e ? `${e.crowned ? 'Holds the crown' : e.def.id === MAIN ? `Season ${e.season}` : e.def.title} · ${e.voters} voted on its name` : 'Hall of Fame'}
+        headline={e ? e.name || (e.def.id === MAIN ? `Season ${e.season} creature` : e.def.title) : 'Nothing here yet'}
         credits={credits}
       />
       {st.todayUrl && (
@@ -543,18 +601,117 @@ const HallView = ({ st }: { st: Extract<StateResponse, { kind: 'hall' }> }) => {
           Go to today&apos;s vote →
         </button>
       )}
+      {e && st.url && (
+        <div className="links">
+          <button
+            className="link"
+            onClick={() => {
+              interact('share', 'hall');
+              void copyToShare(`r/${st.subreddit} built ${e.name ? `“${e.name}”` : 'this creature'} one drawing at a time: ${st.url}`);
+            }}
+          >
+            Share this creature
+          </button>
+        </div>
+      )}
     </div>
   );
 };
 
+/** What a drawing's post says about where the drawing stands. */
+const DRAWING_LINE = {
+  today: 'It’s in today’s vote. If it gets the most votes, it’s stitched on.',
+  next: 'It’s in the next vote for its part. If it gets the most votes, it’s stitched on.',
+  won: 'It won its vote, and it’s stitched on for good.',
+  lost: 'It was in the vote for its part, and another drawing won.',
+  gone: 'It’s no longer in the vote.',
+} as const;
+
 const DrawingView = ({ st }: { st: Extract<StateResponse, { kind: 'drawing' }> }) => {
   const spec = st.part ? specFor(st.def, st.part.slot) : null;
+  const shareLine = st.where === 'won' ? 'won its vote on' : st.where === 'today' || st.where === 'next' ? 'is up for the vote on' : 'was drawn for';
   return (
     <div className="tv">
       <Bug mode="drawing" def={st.def} />
-      <div className="stage">{st.part ? <PartPreview spec={spec} part={st.part} size={176} /> : <div className="note">Waiting for a moderator</div>}</div>
-      <Third kicker={st.part?.artist ? `${spec ? `${spec.name} · ` : ''}drawn by u/${st.part.artist}` : 'Waiting for review'} headline={st.part ? st.part.name : 'A drawing for the creature'} />
-      <div className="hint">This drawing is in the vote for its part. If it gets the most votes, it&apos;s stitched on.</div>
+      <div className="stage">{st.part ? <PartPreview spec={spec} part={st.part} size={176} /> : <div className="note">This drawing was removed</div>}</div>
+      <Third kicker={st.part?.artist ? `${spec ? `${spec.name} · ` : ''}drawn by u/${st.part.artist}` : 'No longer in the vote'} headline={st.part ? st.part.name : 'A drawing for the creature'} />
+      <div className="hint">{DRAWING_LINE[st.where]}</div>
+      {st.todayUrl && (
+        <button className="cta" onClick={() => navigateTo(st.todayUrl!)}>
+          {st.where === 'today' ? 'Vote on it →' : 'Go to today’s vote →'}
+        </button>
+      )}
+      {st.part && st.url && st.where !== 'gone' && (
+        <div className="links">
+          <button
+            className="link"
+            onClick={() => {
+              interact('share', 'drawing');
+              void copyToShare(`“${st.part?.name}”${st.part?.artist ? ` by u/${st.part.artist}` : ''} ${shareLine} r/${st.subreddit}’s creature: ${st.url}`);
+            }}
+          >
+            Share this drawing
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * The pinned post: the leaderboard (with room for more rows than the panel on a daily post)
+ * and, on its second tab, the Hall of Fame: every finished creature, newest first, the one
+ * that holds the crown in gold and the rest in stone.
+ */
+const BoardView = ({ st }: { st: Extract<StateResponse, { kind: 'board' }> }) => {
+  const [tab, setTab] = useState<'board' | 'hall'>('board');
+  return (
+    <div className="tv">
+      <Bug mode="board" />
+      <div className="seg" role="tablist">
+        <button role="tab" aria-selected={tab === 'board'} className={tab === 'board' ? 'on' : ''} onClick={() => setTab('board')}>
+          Leaderboard
+        </button>
+        <button role="tab" aria-selected={tab === 'hall'} className={tab === 'hall' ? 'on' : ''} onClick={() => (interact('hall_of_fame'), setTab('hall'))}>
+          Hall of Fame{st.hall.length ? ` (${st.hall.length})` : ''}
+        </button>
+      </div>
+      {tab === 'board' ? (
+        <>
+          <Third kicker={`r/${st.subreddit} builds creatures together`} headline="Who’s on top" />
+          <div className="board standing">
+            <div className="ranks">
+              <Rows title="Top artists" unit={(n) => `${n} ${n === 1 ? 'part' : 'parts'}`} rows={st.board.artists} empty="No drawing has won yet. Today’s winner will be first." />
+              <Rows title="Longest streaks" unit={(n) => `${n} ${n === 1 ? 'day' : 'days'}`} rows={st.board.streaks} empty="No streaks yet. Vote today to start one." />
+            </div>
+            {st.board.me && (
+              <p className="you">
+                You: <b>{st.board.me.wins}</b> {st.board.me.wins === 1 ? 'part' : 'parts'} stitched on · <b>{st.board.me.streak}</b>-day streak
+              </p>
+            )}
+          </div>
+          <div className="hint">To climb, win a vote with your drawing or keep your streak going.</div>
+        </>
+      ) : (
+        <>
+          <Third kicker={`Finished by r/${st.subreddit}`} headline={st.hall.length === 0 ? 'Nothing here yet' : `${st.hall.length} ${st.hall.length === 1 ? 'creature' : 'creatures'} so far`} />
+          {st.hall.length === 0 ? (
+            <div className="fame empty">
+              <div className="note">The first creature shows up here once its finale is over.</div>
+            </div>
+          ) : (
+            <div className="fame">
+              {st.hall.map((e) => (
+                <div key={`${e.def.id}:${e.season}`} className={`famed ${e.crowned ? 'crowned' : ''}`}>
+                  <Creature def={e.def} n={st.n} base={e.base} parts={partsOf(e.creature, st.parts)} size={144} tint={e.crowned ? 'gold' : 'stone'} />
+                  <b className="clip">{e.name || (e.def.id === MAIN ? `Season ${e.season}` : e.def.title)}</b>
+                  <span>{e.crowned ? `Holds the crown · ${e.voters} voted` : `${e.def.id === MAIN ? `Season ${e.season}` : e.def.title} · ${e.voters} voted`}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
       {st.todayUrl && (
         <button className="cta" onClick={() => navigateTo(st.todayUrl!)}>
           Go to today&apos;s vote →
@@ -563,31 +720,6 @@ const DrawingView = ({ st }: { st: Extract<StateResponse, { kind: 'drawing' }> }
     </div>
   );
 };
-
-/** The pinned leaderboard post: the standings, with room for more rows than the panel on a daily post. */
-const BoardView = ({ st }: { st: Extract<StateResponse, { kind: 'board' }> }) => (
-  <div className="tv">
-    <Bug mode="board" />
-    <Third kicker={`r/${st.subreddit} builds creatures together`} headline="Who’s on top" />
-    <div className="board standing">
-      <div className="ranks">
-        <Rows title="Top artists" unit={(n) => `${n} ${n === 1 ? 'part' : 'parts'}`} rows={st.board.artists} empty="No drawing has won yet. Today’s winner will be first." />
-        <Rows title="Longest streaks" unit={(n) => `${n} ${n === 1 ? 'day' : 'days'}`} rows={st.board.streaks} empty="No streaks yet. Vote today to start one." />
-      </div>
-      {st.board.me && (
-        <p className="you">
-          You: <b>{st.board.me.wins}</b> {st.board.me.wins === 1 ? 'part' : 'parts'} stitched on · <b>{st.board.me.streak}</b>-day streak
-        </p>
-      )}
-    </div>
-    <div className="hint">To climb, win a vote with your drawing or keep your streak going.</div>
-    {st.todayUrl && (
-      <button className="cta" onClick={() => navigateTo(st.todayUrl!)}>
-        Go to today&apos;s vote →
-      </button>
-    )}
-  </div>
-);
 
 const App = () => {
   const [st, setSt] = useState<StateResponse | null>(null);
@@ -599,6 +731,8 @@ const App = () => {
       .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Couldn’t load'));
   }, []);
   useEffect(() => load(), [load]);
+  // bumped to start the day's screen afresh after something changed what is in the vote
+  const [rev, setRev] = useState(0);
   const ready = !!st;
   useEffect(() => {
     if (ready) appReady();
@@ -631,8 +765,12 @@ const App = () => {
   if (st.kind === 'drawing') return <DrawingView st={st} />;
   if (st.status === 'closed') return <ClosedDay st={st} />;
   // keyed by show and day, so flipping channels starts each one fresh
-  const key = `${st.def.id}:${st.season}:${st.day}`;
-  return st.casting ? <CastingDay key={key} st={st} onTune={load} /> : <OpenDay key={key} st={st} onTune={load} />;
+  const key = `${st.def.id}:${st.season}:${st.day}:${rev}:${st.options.length}`;
+  const reload = () => {
+    setRev((r) => r + 1);
+    load(st.def.id);
+  };
+  return st.casting ? <CastingDay key={key} st={st} onTune={load} /> : <OpenDay key={key} st={st} onTune={load} onReload={reload} />;
 };
 
 createRoot(document.getElementById('root')!).render(

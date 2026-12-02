@@ -29,11 +29,7 @@
     "reddit": {
       "enable": true,
       "scope": "user",
-      "asUser": [
-        "SUBMIT_POST",
-        "SUBMIT_COMMENT",
-        "SUBSCRIBE_TO_SUBREDDIT"
-      ]
+      "asUser": ["SUBSCRIBE_TO_SUBREDDIT"]
     }
   },
   "menu": {
@@ -47,14 +43,14 @@
       },
       {
         "label": "Stitchling: review show ideas",
-        "description": "Keep or remove the show ideas players pitched",
+        "description": "Keep or remove show ideas, and remove names suggested in a finale",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/review"
       },
       {
         "label": "Stitchling: stats",
-        "description": "Voters, artists, drawings and moderator time for this season",
+        "description": "Voters, drawings, names and moderator time for this season",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/stats"
@@ -67,8 +63,15 @@
         "endpoint": "/internal/menu/advance-day"
       },
       {
+        "label": "Stitchling: reset everything (testing)",
+        "description": "Delete every Stitchling post here and wipe the game, to start again from nothing",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/reset"
+      },
+      {
         "label": "Stitchling: delete my data",
-        "description": "Remove your streak, wins, badges and streak flair",
+        "description": "Remove your streak, wins, crowns and flair",
         "location": "subreddit",
         "endpoint": "/internal/menu/delete-my-data"
       }
@@ -76,7 +79,8 @@
   },
   "forms": {
     "stats": "/internal/form/stats",
-    "deleteMyData": "/internal/form/delete-my-data"
+    "deleteMyData": "/internal/form/delete-my-data",
+    "resetAll": "/internal/form/reset"
   },
   "scheduler": {
     "tasks": {

@@ -3,13 +3,14 @@ import type { ErrorResponse, SubmitRequest } from '../../shared/api';
 import { getBoard, JoinError, joinSubreddit } from '../core/board';
 import { castVote, getState, VoteError } from '../core/game';
 import { journeyRoutes, trackDrawing, trackVote } from '../core/journey';
+import { NameError, removeName, suggestName } from '../core/names';
 import { PitchError, listPitches, reportPitch, reviewPitch, submitPitch, togglePitchUpvote } from '../core/pitches';
 import { getLab, LabError, modQueue, modSession, submitDrawing } from '../core/lab';
 
 export const api = new Hono();
 
 const fail = (c: Context, error: unknown) => {
-  if (error instanceof VoteError || error instanceof LabError || error instanceof PitchError || error instanceof JoinError) return c.json<ErrorResponse>({ status: 'error', message: error.message }, 400);
+  if (error instanceof VoteError || error instanceof LabError || error instanceof PitchError || error instanceof JoinError || error instanceof NameError) return c.json<ErrorResponse>({ status: 'error', message: error.message }, 400);
   console.error(error);
   return c.json<ErrorResponse>({ status: 'error', message: 'Something went wrong. Try again' }, 500);
 };
@@ -44,15 +45,15 @@ api.post(
   })
 );
 
-api.get('/lab', run((c) => getLab(c.req.query('c'))));
+api.get('/lab', run((c) => getLab(c.req.query('c'), c.req.query('when'))));
 api.post(
   '/lab/submit',
   run(async (c, b) => {
     const req: SubmitRequest = {
       name: typeof b.name === 'string' ? b.name : '',
-      pitch: typeof b.pitch === 'string' ? b.pitch : '',
       pixels: typeof b.pixels === 'string' ? b.pixels : '',
       library: b.library === true,
+      when: b.when === 'today' ? 'today' : 'next',
     };
     const sent = await submitDrawing(req);
     await trackDrawing(c);
@@ -60,6 +61,8 @@ api.post(
   })
 );
 
+api.post('/name', run((_c, b) => suggestName(b.name, typeof b.c === 'string' ? b.c : undefined)));
+api.post('/mod/name', run((_c, b) => removeName(b.id)));
 api.get('/mod/queue', run(() => modQueue()));
 api.post('/mod/session', run(async (_c, b) => (await modSession(b.seconds, b.opened), { ok: true })));
 

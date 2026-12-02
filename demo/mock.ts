@@ -1,5 +1,5 @@
 /*
- * Local demo backend for screenshots and recordings (npm run record). Patches window.fetch
+ * Local demo backend for screenshots and recordings (npm run shots, scripts/record-demo.mjs). Patches window.fetch
  * so the real client talks to canned data instead of Devvit. Players, parts and shows are made up.
  * DEMO VALUES ONLY: the vote counts and the 30-day account age are made up, not the
  * game's config. The grid is the game's 32 (add ?n=16 and so on to compare sizes).
@@ -10,12 +10,12 @@
  *   ?s=ch | casting                                              CH 2, a player-pitched show
  *   lab.html / review.html (add s=ch or s=casting for CH 2's Lab)
  *   ?mod=1 shows what a moderator sees (review.html always does)
- *   ?actions=1 is the app once Reddit has approved it to act as the player (Join and Post buttons)
+ *   ?actions=1 is the app once Reddit has approved it to act as the player (the Join button)
  *   Both shows are on air in every scenario: any post can flip between CH 1 and CH 2.
  *   ?reset=1 forgets what was done in this tab
  *   ?fast=1 makes the wait between votes 8 seconds, to see a second vote quickly
  */
-import type { BoardResponse, DayState, LabResponse, ModQueueResponse, PartView, PitchesResponse, PitchView, ShowLink, StateResponse } from '../src/shared/api';
+import type { BoardResponse, Crown, DayState, HallEntry, LabResponse, ModQueueResponse, PartView, PitchesResponse, PitchView, ShowLink, StateResponse } from '../src/shared/api';
 import { C, geometry } from '../src/shared/art';
 import { any, box, cap, disc, path, rbox, tri } from '../src/shared/draw';
 import { drawPart, starterParts } from '../src/shared/starter';
@@ -44,16 +44,16 @@ type Store = {
   counts: Record<string, number>;
   voteAt: Record<string, number>;
   added: Record<string, number>;
-  /** Drawings and show ideas the viewer reported (hidden for them), and whether they pressed Join. */
+  /** Show ideas the viewer reported (hidden for them), whether they pressed Join, and what a moderator has dealt with. */
   reported: string[];
   joined: boolean;
-  up: string[];
   reviewed: string[];
-  mine: { id: string; name: string; pixels: string; slot: string }[];
   pitchUp: string[];
   pitches: PitchView[];
+  /** The name the viewer suggested on the finale. */
+  named: string | null;
 };
-const fresh = (): Store => ({ votes: {}, tune: null, counts: {}, voteAt: {}, added: {}, reported: [], joined: false, up: [], reviewed: [], mine: [], pitchUp: [], pitches: [] });
+const fresh = (): Store => ({ votes: {}, tune: null, counts: {}, voteAt: {}, added: {}, reported: [], joined: false, reviewed: [], pitchUp: [], pitches: [], named: null });
 const load = (): Store => {
   try {
     const v: unknown = JSON.parse(sessionStorage.getItem('stitchling-demo') ?? 'null');
@@ -199,7 +199,12 @@ const extraHeads: PartView[] = [
   { ...headOf('Moon Cat'), id: 'x5', name: 'Mint Cat', artist: 'pondweed', pixels: recolour(headOf('Moon Cat').pixels, { d: 'b', e: 'c' }) },
 ];
 
-const all = [...lib, ...players, ...extraHeads, ...chParts];
+// the finale: names players suggested for the finished creature, two starter names, and the viewer's own if they gave one
+const nameOption = (id: string, name: string, artist: string | null): PartView => ({ id, name, slot: 'name', artist, isLibrary: !artist, pixels: '0' });
+const names: PartView[] = [nameOption('n1', 'Sir Wobbles', 'pixelpip'), nameOption('n2', 'Biscuit', 'gloopy'), nameOption('n3', 'Lord Fluff', 'okra_okay'), nameOption('n4', 'Patches', null), nameOption('n5', 'Bobbin', null)];
+if (store.named) names.push(nameOption('n-mine', store.named, 'you'));
+
+const all = [...lib, ...players, ...extraHeads, ...chParts, ...names];
 const parts = Object.fromEntries(all.map((p) => [p.id, p]));
 /** The k-th player drawing for a main-show slot. */
 const bySlot = (slot: Slot, k: number) => players.filter((p) => p.slot === slot)[k]!;
@@ -226,7 +231,7 @@ const COOLDOWN = q.get('fast') === '1' ? 8_000 : 5 * 60_000;
 const BALLOT: Record<string, Record<string, number>> = {
   main:
     s === 'finale'
-      ? { fossilize: 9, ascend: 11 }
+      ? { n1: 11, n2: 9, n3: 5, ...(store.named ? { 'n-mine': 0 } : {}), n4: 3, n5: 1 }
       : s === 'body'
         ? { [bySlot('body', 1).id]: 12, [bySlot('body', 0).id]: 9, [bySlot('body', 2).id]: 6, [bySlot('body', 3).id]: 3 }
         : { [headOf('Moon Cat').id]: 14, [headOf('Bean Boss').id]: 12, [headOf('Snowball').id]: 9, x1: 7, x2: 5, x3: 4, x4: 2, x5: 1 },
@@ -239,10 +244,12 @@ const standingOn = (show: string) => {
   const top = order[0]?.n ?? 0;
   return { options: order.map((o) => o.id), standing: Object.fromEntries(order.map((o) => [o.id, top ? o.n / top : 0])) };
 };
+/** The crown on the finale: the reigning creature drew 34 voters; 28 have voted here so far (made-up numbers). */
+const crownOn = (): Crown => ({ holder: 'Moss Baron', toBeat: 34, voters: 28 + (store.counts.main ? 1 : 0), took: null });
 /** The viewer's own votes on one show. */
 const voteOn = (show: string) => {
   const votes = store.counts[show] ?? 0;
-  return { voted: votes > 0, last: store.votes[show] ?? null, votes, voteIn: Math.max(0, (store.voteAt[show] ?? 0) + COOLDOWN - Date.now()) };
+  return { last: store.votes[show] ?? null, votes, voteIn: Math.max(0, (store.voteAt[show] ?? 0) + COOLDOWN - Date.now()) };
 };
 const castOn = (show: string, id: string, at = Date.now()) => {
   store.votes[show] = id;
@@ -275,13 +282,13 @@ const mainDay = (): DayState => {
     creature: s === 'closed' ? filled(HEAD_DAY) : filled(DAY - 1),
     parts,
     ...standingOn('main'),
-    me: { loggedIn: true, tooYoungDays: s === 'young' ? 12 : null, minAgeDays: 30, streak: STREAK, isMod, joined: store.joined, ...voteOn('main') },
+    me: { loggedIn: true, own: s === 'finale' && store.named ? ['n-mine'] : [], named: s === 'finale' && !!store.named, tooYoungDays: s === 'young' ? 12 : null, minAgeDays: 30, streak: STREAK, isMod, joined: store.joined, ...voteOn('main') },
     labTarget: s === 'finale' ? { channel: 'main', season: 2, slot: 'body', name: 'body', nextSeason: true } : s === 'body' ? { channel: 'main', season: 1, slot: 'tail', name: 'tail', nextSeason: false } : { channel: 'main', season: 1, slot: 'eyes', name: 'eyes', nextSeason: false },
     closesIn: (5 * 60 + 12) * 60_000,
-    cutoffIn: (3 * 60 + 12) * 60_000,
     result: s === 'closed' ? { winner: headOf('Moon Cat').id, top: [{ id: headOf('Moon Cat').id, share: 34 }, { id: headOf('Bean Boss').id, share: 27 }, { id: headOf('Snowball').id, share: 15 }], rolledOver: false } : null,
     todayUrl: s === 'closed' ? 'https://www.reddit.com/r/Stitchling/' : null,
-    yesterday: s === 'back' ? { pick: bySlot('back', 0).id, won: true, partName: bySlot('back', 0).name, slot: 'back' } : null,
+    yesterday: s === 'back' ? { won: true } : null,
+    crown: s === 'finale' ? crownOn() : null,
     history: s === 'finale' ? SLOTS.map((sl, i) => ({ day: i + 1, creature: filled(i + 1), winner: filled(i + 1)[sl] ?? null, share: [47, 62, 34, 41, 56, 29, 65, 38][i]! })) : [],
     lineup: lineupNow(),
     userActions,
@@ -317,7 +324,10 @@ const state = (show: string | null): StateResponse => {
   const on = show === 'main' || show === 'c2' ? show : HOME;
   store.tune = on === HOME ? null : on;
   save();
-  if (s === 'board') return { kind: 'board', subreddit: 'Stitchling', board: board(8), todayUrl: 'https://www.reddit.com/r/Stitchling/' };
+  if (s === 'board') {
+    const famed = (season: number, name: string, voters: number, crowned: boolean, k: number): HallEntry => ({ def: MAIN, season, name, voters, crowned, base: 'spotted', creature: Object.fromEntries(SLOTS.map((slot) => [slot, players.filter((x) => x.slot === slot)[k % players.filter((x) => x.slot === slot).length]!.id])), history: [], credits: [] });
+    return { kind: 'board', subreddit: 'Stitchling', board: board(8), n: N, hall: [famed(3, 'Sir Wobbles', 29, false, 0), famed(2, 'Moss Baron', 34, true, 1), famed(1, 'Biscuit', 12, false, 2)], parts, todayUrl: 'https://www.reddit.com/r/Stitchling/' };
+  }
   if (on === 'c2') return chDay();
   if (s === 'hall')
     return {
@@ -326,11 +336,14 @@ const state = (show: string | null): StateResponse => {
       n: N,
       parts,
       todayUrl: 'https://www.reddit.com/r/Stitchling/',
+      url: 'https://www.reddit.com/r/Stitchling/comments/demo',
       entries: [
         {
           def: MAIN,
           season: 1,
-          outcome: 'ascend',
+          name: 'Moss Baron',
+          voters: 34,
+          crowned: true,
           base: 'spotted',
           creature: filled(LAST),
           history: SLOTS.map((_, i) => ({ day: i + 1, creature: filled(i + 1), winner: null, share: 40 })),
@@ -338,34 +351,38 @@ const state = (show: string | null): StateResponse => {
         },
       ],
     };
-  if (s === 'drawing') return { kind: 'drawing', subreddit: 'Stitchling', n: N, def: MAIN, part: bySlot('eyes', 1), status: 'approved', todayUrl: 'https://www.reddit.com/r/Stitchling/' };
+  if (s === 'drawing') return { kind: 'drawing', subreddit: 'Stitchling', n: N, def: MAIN, part: bySlot('eyes', 1), where: 'next', todayUrl: 'https://www.reddit.com/r/Stitchling/', url: 'https://www.reddit.com/r/Stitchling/comments/demo' };
   return mainDay();
 };
 
 /** The Lab is for the show asked for, else the one the viewer flipped to, else the post's own. */
-const lab = (show: string | null = null): LabResponse => {
+const lab = (show: string | null = null, when: string | null = null): LabResponse => {
   if (show === 'main' || show === 'c2') {
     store.tune = show;
     save();
   }
   const on = store.tune ?? HOME;
   const d = on === 'c2' ? chDay() : mainDay();
-  const t = d.labTarget!;
+  const next = d.labTarget!;
+  const nextLabel = next.nextSeason ? `Draw the next creature's ${next.name}` : d.casting ? `Draw the ${next.name}` : `Draw tomorrow's ${next.name}`;
+  // today's own part can be drawn too, while its vote is open
+  const today = !d.casting && d.slot && d.slotName ? { channel: d.def.id, season: 1, slot: d.slot, name: d.slotName, nextSeason: false } : null;
+  const forToday = when === 'today' && !!today;
+  const t = forToday && today ? today : next;
   return {
     def: d.def,
     target: t,
-    label: t.nextSeason ? `Draw the next creature's ${t.name}` : d.casting ? `Draw the ${t.name}` : `Draw tomorrow's ${t.name}`,
+    when: forToday ? 'today' : 'next',
+    other: forToday ? { when: 'next', label: nextLabel } : today ? { when: 'today', label: `Draw today's ${today.name}` } : null,
+    label: forToday && today ? `Draw today's ${today.name}` : nextLabel,
     casting: d.casting,
     lineup: lineupNow(),
-    userActions,
     closed: false,
     n: N,
     base: d.base,
-    creature: t.nextSeason ? {} : s === 'body' && on === 'main' ? { body: d.options[0]! } : d.creature,
-    leadBody: s === 'body' && on === 'main',
+    creature: t.nextSeason ? {} : s === 'body' && on === 'main' && !forToday ? { body: d.options[0]! } : d.creature,
+    leadBody: s === 'body' && on === 'main' && !forToday,
     parts,
-    tooYoungDays: null,
-    minAgeDays: 30,
     loggedIn: true,
     isDev: false,
     isMod,
@@ -421,6 +438,7 @@ const pitches = (): PitchesResponse => ({
 
 const queue = (): ModQueueResponse => ({
   pitches: [{ ...LINEUP[1]!, id: 's9', title: 'Robot grandma', author: 'gloopy', reports: 2 }, ...LINEUP.map((p) => ({ ...p, reports: 0 }))].filter((p) => !store.reviewed.includes(p.id)),
+  names: s === 'finale' ? names.filter((x) => x.artist && !store.reviewed.includes(x.id)).map((x) => ({ id: x.id, name: x.name, author: x.artist ?? '', show: 'Stitchling' })) : [],
 });
 
 /** The leaderboard. The viewer's own row follows what they have done in this tab. */
@@ -469,19 +487,25 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (voteOn(show).voteIn > 0) return json({ status: 'error', message: 'You can vote again in a few minutes' }, 400);
     castOn(show, id);
     save();
-    return json({ last: id, votes: store.counts[show], voteIn: COOLDOWN, streak: STREAK + 1, ...standingOn(show) });
+    return json({ last: id, votes: store.counts[show], voteIn: COOLDOWN, streak: STREAK + 1, ...standingOn(show), crown: show === 'main' && s === 'finale' ? crownOn() : null });
   }
-  if (route === 'lab') return json(lab(asked.searchParams.get('c')));
-  if (route === 'lab/submit') {
-    const id = `mine${store.mine.length + 1}`;
-    store.mine.unshift({ id, name: String(field('name') ?? ''), pixels: String(field('pixels') ?? ''), slot: lab().target!.slot });
-    save();
-    return json({ id, status: 'approved', url: 'https://www.reddit.com/r/Stitchling/comments/demo' });
-  }
-  if (route === 'lab/report') {
-    store.reported.push(String(field('id')));
+  if (route === 'mod/name') {
+    store.reviewed.push(String(field('id')));
     save();
     return json({ ok: true });
+  }
+  if (route === 'name') {
+    // the page reloads its state after this, and the new name is in the vote
+    store.named = String(field('name') ?? '');
+    names.push(nameOption('n-mine', store.named, 'you'));
+    parts['n-mine'] = names[names.length - 1]!;
+    BALLOT.main!['n-mine'] = 0;
+    save();
+    return json({ id: 'n-mine', name: store.named });
+  }
+  if (route === 'lab') return json(lab(asked.searchParams.get('c'), asked.searchParams.get('when')));
+  if (route === 'lab/submit') {
+    return json({ id: 'mine1', status: 'approved', url: 'https://www.reddit.com/r/Stitchling/comments/demo' });
   }
   if (route === 'board') return json(board());
   if (route === 'join') {
@@ -489,14 +513,6 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     save();
     return json({ joined: true });
   }
-  if (route === 'lab/upvote') {
-    const id = String(field('id'));
-    const had = store.up.includes(id);
-    store.up = had ? store.up.filter((x) => x !== id) : [...store.up, id];
-    save();
-    return json({ upvoted: !had });
-  }
-  if (route === 'lab/pitch-comment' || route === 'lab/post-drawing') return json({ url: 'https://www.reddit.com/r/Stitchling/comments/demo' });
   if (route === 'pitches') return json(pitches());
   if (route === 'pitch') {
     const r = specsFromPitch(body, N);
@@ -518,10 +534,10 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ upvoted: !had });
   }
   if (route === 'mod/queue') return json(queue());
-  if (route === 'mod/review' || route === 'mod/pitch') {
+  if (route === 'mod/pitch') {
     store.reviewed.push(String(field('id')));
     save();
-    return json({ status: 'approved', checked: true });
+    return json({ ok: true });
   }
   return json({ ok: true });
 };

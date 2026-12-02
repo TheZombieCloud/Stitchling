@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { configProblems, parseConfig, RAW_CONFIG, TODO_SET } from './config.ts';
 import { charOf, colourOf, COLOURS, geometry, pixelProblem } from './art.ts';
 import { starterParts } from './starter.ts';
-import { nextStreak, shouldRetire } from './rules.ts';
+import { nextStreak, shouldRetire, dayFlair, drawingFlair, FLAIR_RANKS, flairLook, isOurFlair, POST_FLAIR, tidyName } from './rules.ts';
 import { labTarget, SEASON_DAYS, SLOTS } from './slots.ts';
 
 test('config: TODO_SET fails loudly', () => {
@@ -24,6 +24,42 @@ test('streaks', () => {
   assert.equal(nextStreak(3, 9, 10), 4);
   assert.equal(nextStreak(3, 10, 10), 3);
   assert.equal(nextStreak(3, 7, 10), 1);
+});
+
+test('flair: short, and louder the longer a player has been voting', () => {
+  assert.deepEqual(flairLook(1, 1, 0, 0), { text: 'Thread 🔥1', backgroundColor: '#d5d9df', textColor: 'dark' });
+  assert.equal(flairLook(2, 0, 0, 0).text, 'Thread', 'a lapsed streak and no wins leave just the rank');
+  assert.equal(flairLook(3, 3, 0, 0).text, 'Stitcher 🔥3');
+  assert.equal(flairLook(9, 7, 2, 1).text, 'Tailor 🔥7 🏆2 ⭐1');
+  assert.equal(flairLook(14, 0, 5, 0).text, 'Weaver 🏆5');
+  assert.deepEqual(flairLook(45, 30, 4, 2), { text: 'Legend 🔥30 🏆4 ⭐2', backgroundColor: '#ffcf2e', textColor: 'dark' });
+});
+
+test('the game recognises its own flair, old format and new, and nobody else’s', () => {
+  for (const ours of ['Stitchling · 0 badges · 3-day streak · 0 wins', 'Thread', 'Thread 🔥1', 'Legend 🔥30 🏆4 ⭐2']) assert.ok(isOurFlair(ours), ours);
+  for (const theirs of ['', 'Mod', 'Threadbare', 'Tailored suits', 'pixel artist']) assert.ok(!isOurFlair(theirs), theirs);
+});
+
+test('a suggested name is tidied, and anything that isn’t a name is refused', () => {
+  assert.equal(tidyName('  Sir   Wobbles '), 'Sir Wobbles');
+  assert.equal(tidyName("O'Malley-3"), "O'Malley-3");
+  for (const bad of ['', 'x', 'a'.repeat(21), '<b>hi</b>', 'u/someone', ' . ', 42, null]) assert.equal(tidyName(bad), '', String(bad));
+});
+
+test('post flair text', () => {
+  assert.deepEqual(dayFlair(1, 4, 'head', false, false), { kind: 'live', text: 'Day 4 · Head' });
+  assert.deepEqual(dayFlair(1, 9, null, false, false), { kind: 'finale', text: 'Finale' });
+  assert.deepEqual(dayFlair(2, 3, 'fins', true, false), { kind: 'wanted', text: 'CH 2 · Drawings wanted · Fins' });
+  assert.deepEqual(dayFlair(1, 4, 'head', false, true), { kind: 'ended', text: 'Day 4 · Head · Ended' });
+  assert.equal(drawingFlair('eyes'), 'Drawing · Eyes');
+});
+
+test('every flair is dark text on a light colour', () => {
+  const light = (hex: string) => (0.2126 * parseInt(hex.slice(1, 3), 16) + 0.7152 * parseInt(hex.slice(3, 5), 16) + 0.0722 * parseInt(hex.slice(5, 7), 16)) / 255;
+  for (const look of [...FLAIR_RANKS, ...Object.values(POST_FLAIR)]) {
+    assert.equal(look.textColor, 'dark');
+    assert.ok(light(look.backgroundColor) > 0.55, `${look.backgroundColor} is light enough for dark text`);
+  }
 });
 
 test('library retirement', () => {

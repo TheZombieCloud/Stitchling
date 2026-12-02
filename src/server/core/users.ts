@@ -41,7 +41,7 @@ export const tooYoungDays = async (v: Viewer): Promise<number | null> => {
   return Math.max(1, Math.ceil((created + min * 86_400_000 - now.getTime()) / 86_400_000));
 };
 
-export type UserRecord = { streak: number; lastVotedDay: number; artistWins: number; badges: number };
+export type UserRecord = { streak: number; lastVotedDay: number; artistWins: number; badges: number; /** Days they have voted on, in all. */ daysVoted: number };
 
 export const getUser = async (id: string): Promise<UserRecord> => {
   const h = await redis.hGetAll(K.user(id));
@@ -50,5 +50,7 @@ export const getUser = async (id: string): Promise<UserRecord> => {
     lastVotedDay: num(h.lastVotedDay),
     artistWins: num(h.artistWins),
     badges: num(h.badges),
+    // players from before this was counted have at least their streak
+    daysVoted: Math.max(num(h.daysVoted), num(h.streak)),
   };
 };

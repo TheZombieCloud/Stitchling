@@ -1,14 +1,15 @@
 import { context, redis } from '@devvit/web/server';
-import type { CreatureMap, DayState as DayView, HallEntry, LabTarget, ShowLink, Snapshot, StateResponse, VoteResponse } from '../../shared/api';
+import type { CreatureMap, Crown, DayState as DayView, DrawingWhere, HallEntry, LabTarget, ShowLink, Snapshot, StateResponse, VoteResponse } from '../../shared/api';
 import { isBasePattern, type BasePattern } from '../../shared/art';
 import { finaleDay, isChannelDef, MAIN, nextPart, partForDay, type ChannelDef } from '../../shared/channel';
 import { getConfig } from '../../shared/config';
-import { cutoffMinutes, minutesIn, nextStreak, share, shownStreak } from '../../shared/rules';
+import { minutesIn, nextStreak, share, shownStreak } from '../../shared/rules';
 import { globalDay, labTarget } from '../../shared/slots';
 import { getBoard } from './board';
 import { getDef, onAir, rememberTune } from './channels';
+import { getChampion } from './crown';
 import { refreshFlair } from './flair';
-import { getPart, views } from './parts';
+import { getPart, isLive, views } from './parts';
 import { getMeta, getPostRef, K, num, zAll, type DayState, type Meta } from './store';
 import { getUser, isMod, tooYoungDays, viewer } from './users';
 
@@ -17,7 +18,7 @@ export type Day = {
   s: number;
   d: number;
   slot: string;
-  /** Every drawing in the day's vote (on the finale: 'fossilize' and 'ascend'). */
+  /** Every drawing in the day's vote (on the finale: every suggested name). */
   options: string[];
   postId: string;
   status: DayState;
@@ -55,14 +56,75 @@ export const getDay = async (c: string, s: number, d: number): Promise<Day | nul
   };
 };
 
-/** Time left today, from the configured day boundary and Lab cutoff. */
+/** The crown as a finale sees it: who holds it, how many voters they drew, and how many have voted here so far. */
+export const crownOf = async (c: string, s: number, d: number, closed: boolean): Promise<Crown> => {
+  const champ = await getChampion();
+  const mine = !!champ && champ.c === c && champ.s === s;
+  return { holder: champ?.name ?? null, toBeat: champ && !mine ? champ.voters : 0, voters: await redis.hLen(K.votes(c, s, d)), took: closed ? mine : null };
+};
+
+/** Rewrites a day's list of drawings, safely against another change at the same moment. */
+const changeOptions = async (c: string, s: number, d: number, change: (options: string[]) => string[] | null): Promise<string[] | null> => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const tx = await redis.watch(K.day(c, s, d));
+    const day = await getDay(c, s, d);
+    const next = day && !day.casting && day.status !== 'closed' ? change(day.options) : null;
+    if (!next) {
+      await tx.unwatch();
+      return null;
+    }
+    await tx.multi();
+    await tx.hSet(K.day(c, s, d), { options: JSON.stringify(next) });
+    try {
+      if (await tx.exec()) return next;
+    } catch (error) {
+      console.warn('options change retry', error);
+    }
+  }
+  return null;
+};
+
+/**
+ * A drawing made for today's part joins today's vote: after the other players' drawings, but
+ * ahead of any starter-library part, so on equal votes players' drawings are always shown
+ * first. False if the vote is no longer open.
+ */
+export const addOption = async (c: string, s: number, d: number, partId: string): Promise<boolean> => {
+  const day = await getDay(c, s, d);
+  const library = new Set<string>();
+  for (const id of day?.options ?? []) if ((await getPart(id))?.isLibrary) library.add(id);
+  return !!(await changeOptions(c, s, d, (options) => {
+    if (options.includes(partId)) return options;
+    const at = options.findIndex((id) => library.has(id));
+    return at < 0 ? [...options, partId] : [...options.slice(0, at), partId, ...options.slice(at)];
+  }));
+};
+
+/** Takes one option out of a day's vote (a moderator removing a suggested name). */
+export const removeOption = async (c: string, s: number, d: number, id: string): Promise<void> => {
+  await changeOptions(c, s, d, (options) => options.filter((x) => x !== id));
+};
+
+/**
+ * Drops from a day's vote any player drawing whose Reddit post was removed, and returns what
+ * is left. Starter-library parts have no post and always stay.
+ */
+export const pruneOptions = async (c: string, s: number, d: number): Promise<string[]> => {
+  const day = await getDay(c, s, d);
+  if (!day || day.casting) return day?.options ?? [];
+  const parts = await Promise.all(day.options.map((id) => getPart(id)));
+  const alive = await Promise.all(parts.map((p) => (p && !p.isLibrary ? isLive(p) : Promise.resolve(true))));
+  const dead = new Set(day.options.filter((_, i) => !alive[i]));
+  if (!dead.size) return day.options;
+  return (await changeOptions(c, s, d, (options) => options.filter((id) => !dead.has(id)))) ?? day.options;
+};
+
+/** Time left today, to the configured day boundary. */
 const timers = () => {
-  const cfg = getConfig();
   const now = new Date();
-  const mins = minutesIn(cfg.DAY_TIMEZONE, now);
+  const mins = minutesIn(getConfig().DAY_TIMEZONE, now);
   const secs = now.getUTCSeconds() * 1000 + now.getUTCMilliseconds();
-  const cut = cutoffMinutes(cfg.LAB_CUTOFF_TIME);
-  return { closesIn: Math.max(0, (1440 - mins) * 60_000 - secs), cutoffIn: mins < cut ? (cut - mins) * 60_000 - secs : 0 };
+  return { closesIn: Math.max(0, (1440 - mins) * 60_000 - secs) };
 };
 
 /** Votes for each option of a day (0 for an option nobody has voted for). */
@@ -118,7 +180,10 @@ const parseHall = (raw: string): HallEntry | null => {
     return {
       def,
       season: Number(Reflect.get(v, 'season')),
-      outcome: Reflect.get(v, 'outcome') === 'ascend' ? 'ascend' : 'fossilize',
+      name: String(Reflect.get(v, 'name') ?? ''),
+      voters: Number(Reflect.get(v, 'voters')) || 0,
+      // filled in by hallEntries: only the current holder of the crown
+      crowned: false,
       base: isBasePattern(base) ? base : 'plain',
       creature: toMap(Reflect.get(v, 'creature')),
       history: Array.isArray(hist) ? hist.map(parseSnapshot).filter((x): x is Snapshot => !!x) : [],
@@ -143,7 +208,15 @@ const parseHall = (raw: string): HallEntry | null => {
   }
 };
 
-export const hallEntries = async (): Promise<HallEntry[]> => (await zAll(K.hall)).map(parseHall).filter((x): x is HallEntry => !!x).reverse();
+/** Every finished creature, newest first. The one that holds the crown is marked. */
+export const hallEntries = async (): Promise<HallEntry[]> => {
+  const champ = await getChampion();
+  return (await zAll(K.hall))
+    .map(parseHall)
+    .filter((x): x is HallEntry => !!x)
+    .map((e) => ({ ...e, crowned: !!champ && champ.c === e.def.id && champ.s === e.season }))
+    .reverse();
+};
 
 /** What the Lab draws for on a channel's current day. */
 export const labTargetOf = (c: string, def: ChannelDef, meta: Meta, casting: boolean): LabTarget | null => {
@@ -190,16 +263,28 @@ export const getState = async (tune?: string): Promise<StateResponse> => {
   const mainToday = await todayPost(MAIN);
 
   // The pinned leaderboard post: more rows than the panel on a daily post.
-  if (ref?.kind === 'board') return { kind: 'board', subreddit, board: await getBoard(8), todayUrl: mainToday ? postUrl(mainToday) : null };
+  if (ref?.kind === 'board') {
+    const hall = (await hallEntries()).slice(0, 8);
+    return { kind: 'board', subreddit, board: await getBoard(8), n: cfg.LAB_GRID_SIZE, hall, parts: await views(hall.flatMap((e) => Object.values(e.creature))), todayUrl: mainToday ? postUrl(mainToday) : null };
+  }
   if (ref?.kind === 'hall') {
     const entries = (await hallEntries()).filter((e) => e.def.id === ref.c && e.season === ref.s);
     const ids = entries.flatMap((e) => [...Object.values(e.creature), ...e.history.flatMap((h) => Object.values(h.creature))]);
-    return { kind: 'hall', subreddit, n: cfg.LAB_GRID_SIZE, entries, parts: await views(ids), todayUrl: mainToday ? postUrl(mainToday) : null };
+    return { kind: 'hall', subreddit, n: cfg.LAB_GRID_SIZE, entries, parts: await views(ids), todayUrl: mainToday ? postUrl(mainToday) : null, url: postId ? postUrl(postId) : '' };
   }
   if (ref?.kind === 'drawing') {
     const p = await getPart(ref.partId);
     const def = (p ? await getDef(p.channel) : null) ?? (await getDef(MAIN));
-    const visible = p && (p.status === 'approved' || p.status === 'used' || p.authorId === v?.id);
+    // Where the drawing stands, so its post can say so and offer the right next step.
+    let where: DrawingWhere = 'gone';
+    if (p?.status === 'approved') where = 'next';
+    else if (p?.status === 'used') {
+      const meta = await getMeta(p.channel);
+      const now = meta && !meta.ended ? await getDay(p.channel, meta.season, meta.day) : null;
+      if (now && now.status !== 'closed' && now.options.includes(p.id)) where = 'today';
+      else where = Object.values(await creatureOf(p.channel, p.season)).includes(p.id) ? 'won' : 'lost';
+    }
+    const visible = p && (where !== 'gone' || p.authorId === v?.id);
     const today = p ? await todayPost(p.channel) : mainToday;
     if (!def) return { kind: 'none', subreddit, isMod: mod };
     return {
@@ -208,8 +293,9 @@ export const getState = async (tune?: string): Promise<StateResponse> => {
       n: cfg.LAB_GRID_SIZE,
       def,
       part: visible && p ? (await views([p.id]))[p.id] ?? null : null,
-      status: p?.status ?? null,
+      where,
       todayUrl: today ? postUrl(today) : null,
+      url: postId ? postUrl(postId) : '',
     };
   }
 
@@ -228,14 +314,20 @@ export const getState = async (tune?: string): Promise<StateResponse> => {
   const isCurrent = !meta.ended && meta.season === s && meta.day === d && (!!tuned || day.postId === postId);
   const status: DayState = isCurrent ? meta.dayState : 'closed';
   const finale = d === finaleDay(def);
+  // Drawings can join during the day, so every few minutes the vote is checked for removed posts.
+  if (isCurrent && !finale && !day.casting && (await redis.set(K.liveCheck(c, s, d), '1', { nx: true, expiration: new Date(Date.now() + 180_000) }))) day.options = await pruneOptions(c, s, d);
   const [creature, base, hist] = await Promise.all([creatureOf(c, s), baseOf(c, s), finale ? history(c, s) : Promise.resolve([])]);
-  const optionIds = finale || day.casting ? [] : day.options;
+  // on a finale the options are the suggested names, which are parts too (with no picture)
+  const optionIds = day.casting ? [] : day.options;
   const histIds = hist.flatMap((h) => Object.values(h.creature));
   const parts = await views([...Object.values(creature), ...optionIds, ...histIds]);
   const spec = partForDay(def, d);
   const tally = await tallyOf(c, s, d, day.options);
   const board = standingOf(day.options, tally);
 
+  // A player can't vote for their own drawing, so the post needs to know which ones are theirs.
+  const own: string[] = [];
+  if (v) for (const id of optionIds) if ((await getPart(id))?.authorId === v.id) own.push(id);
   let last: string | null = null;
   let streak = 0;
   let young: number | null = null;
@@ -264,11 +356,7 @@ export const getState = async (tune?: string): Promise<StateResponse> => {
     const prev = await getDay(c, s, d - 1);
     const pick = await redis.hGet(K.votes(c, s, d - 1), v.id);
     const w = prev ? await redis.hGet(K.resolveStep(c, s, d - 1, prev.round), 'winner') : undefined;
-    const prevSpec = partForDay(def, d - 1);
-    if (prev && prevSpec && pick && w && prev.options.includes(w)) {
-      const won = await getPart(w);
-      yesterday = { pick, won: pick === w, partName: won?.name ?? '', slot: prevSpec.name };
-    }
+    if (prev && pick && w && prev.options.includes(w)) yesterday = { won: pick === w };
   }
 
   const today = isCurrent ? null : await todayPost(c);
@@ -289,16 +377,17 @@ export const getState = async (tune?: string): Promise<StateResponse> => {
     parts,
     options: board.options,
     standing: board.standing,
-    me: { loggedIn: !!v, tooYoungDays: young, minAgeDays: cfg.MIN_ACCOUNT_AGE_DAYS, voted: votes > 0, last, votes, voteIn, streak, isMod: mod, joined },
+    me: { loggedIn: !!v, tooYoungDays: young, minAgeDays: cfg.MIN_ACCOUNT_AGE_DAYS, own, named: !!v && finale && !!(await redis.hGet(K.named(c, s), v.id)), last, votes, voteIn, streak, isMod: mod, joined },
     labTarget: isCurrent ? labTargetOf(c, def, meta, day.casting) : null,
     ...timers(),
     result,
     todayUrl,
     yesterday,
+    crown: finale ? await crownOf(c, s, d, status === 'closed') : null,
     history: hist,
     lineup: await lineup(v?.id ?? null),
     userActions: cfg.USER_ACTIONS_APPROVED,
-    queue: mod ? (await redis.zCard(K.reported)) + (await redis.zCard(K.pitchReported)) : 0,
+    queue: mod ? await redis.zCard(K.pitchReported) : 0,
   };
   return state;
 };
@@ -328,7 +417,10 @@ export const castVote = async (option: unknown, tune?: string): Promise<VoteResp
   const day = await getDay(c, s, d);
   if (!day || (!tuned && day.postId !== context.postId)) throw new VoteError('Voting is closed on this post');
   if (day.casting) throw new VoteError('No vote yet: this part still needs drawings');
-  if (typeof option !== 'string' || !day.options.includes(option)) throw new VoteError('Pick one of today’s drawings');
+  if (typeof option !== 'string' || !day.options.includes(option)) throw new VoteError(day.slot ? 'Pick one of today’s drawings' : 'Pick one of the names in the vote');
+  // a vote for your own drawing (or, on a finale, your own name) doesn't count, so it isn't taken
+  const mine = await getPart(option);
+  if (mine && !mine.isLibrary && mine.authorId === v.id) throw new VoteError(day.slot ? 'You can’t vote for your own drawing' : 'You can’t vote for your own name');
   const young = await tooYoungDays(v);
   if (young !== null) throw new VoteError(`Accounts need to be ${getConfig().MIN_ACCOUNT_AGE_DAYS} days old to vote`);
 
@@ -351,7 +443,9 @@ export const castVote = async (option: unknown, tune?: string): Promise<VoteResp
     await tx.hIncrBy(K.tally(c, s, d), option, 1);
     await tx.hIncrBy(K.voteCount(c, s, d), v.id, 1);
     await tx.hSet(K.voteAt(c, s, d), { [v.id]: String(Date.now()) });
-    await tx.hSet(K.user(v.id), { streak: String(streak), lastVotedDay: String(today), name: v.name, votedAt: String(Date.now()) });
+    await tx.hSet(K.user(v.id), { streak: String(streak), lastVotedDay: String(today), name: v.name });
+    // one more day voted on, for the flair's rank
+    if (u.lastVotedDay !== today) await tx.hSet(K.user(v.id), { daysVoted: String(u.daysVoted + 1) });
     try {
       const res = await tx.exec();
       if (!res) continue;
@@ -361,8 +455,10 @@ export const castVote = async (option: unknown, tune?: string): Promise<VoteResp
     }
     await redis.zAdd(K.boardStreaks, { member: v.id, score: streak });
     if (first) await refreshFlair(v.id, v.name);
-    const board = standingOf(day.options, await tallyOf(c, s, d, day.options));
-    return { last: option, votes: num(await redis.hGet(K.voteCount(c, s, d), v.id)), voteIn: getConfig().VOTE_COOLDOWN_MINUTES * 60_000, streak, ...board };
+    const tallyNow = await tallyOf(c, s, d, day.options);
+    const board = standingOf(day.options, tallyNow);
+    // a day with no slot is the finale
+    return { last: option, votes: num(await redis.hGet(K.voteCount(c, s, d), v.id)), voteIn: getConfig().VOTE_COOLDOWN_MINUTES * 60_000, streak, ...board, crown: day.slot ? null : await crownOf(c, s, d, false) };
   }
   throw new VoteError('Busy, try again');
 };

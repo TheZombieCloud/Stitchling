@@ -1,4 +1,4 @@
-// Builds the client with the in-memory mock backend, for local recordings (npm run record).
+// Builds the client with the in-memory mock backend, for stills and recordings (npm run shots, scripts/record-demo.mjs).
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwind from '@tailwindcss/vite';

@@ -5,7 +5,8 @@ import { removeOurFlair } from '../core/flair';
 import { getPart, setStatus } from '../core/parts';
 import { cutoffIfDue, resolveIfDue } from '../core/season';
 import { getPostRef, K } from '../core/store';
-import { viewer } from '../core/users';
+import { resetAll } from '../core/reset';
+import { isMod, viewer } from '../core/users';
 
 // ---- scheduler (see devvit.json) ----
 export const scheduler = new Hono();
@@ -65,12 +66,28 @@ export const forms = new Hono();
 
 forms.post('/stats', (c) => c.json<UiResponse>({}));
 
+// "Reset everything": moderators only, and only with RESET typed in the form.
+forms.post('/reset', async (c) => {
+  try {
+    const v = viewer();
+    if (!v || !(await isMod(v))) return c.json<UiResponse>({ showToast: 'Moderators only' }, 400);
+    const body: unknown = await c.req.json();
+    const typed = typeof body === 'object' && body !== null ? Reflect.get(body, 'confirm') : null;
+    if (typeof typed !== 'string' || typed.trim().toUpperCase() !== 'RESET') return c.json<UiResponse>({ showToast: 'Nothing was deleted: type RESET to confirm' });
+    const { posts, flairs } = await resetAll({ id: v.id, name: v.name });
+    return c.json<UiResponse>({ showToast: { text: `Reset done: ${posts} ${posts === 1 ? 'post' : 'posts'} deleted, ${flairs} ${flairs === 1 ? 'flair' : 'flairs'} removed. Start a season from the menu.`, appearance: 'success' } });
+  } catch (error) {
+    console.error('reset failed', error);
+    return c.json<UiResponse>({ showToast: 'The reset stopped part-way. Run it again' }, 400);
+  }
+});
+
 forms.post('/delete-my-data', async (c) => {
   const v = viewer();
   if (!v) return c.json<UiResponse>({ showToast: 'Log in first' }, 400);
   try {
     await removeOurFlair(v.id, v.name);
-    await redis.del(K.user(v.id), K.mine(v.id), K.tuned(v.id));
+    await redis.del(K.user(v.id), K.tuned(v.id));
     await redis.zRem(K.boardStreaks, [v.id]);
     await redis.zRem(K.boardArtists, [v.id]);
     return c.json<UiResponse>({ showToast: { text: 'Your Stitchling data is deleted', appearance: 'success' } });

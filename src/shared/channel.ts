@@ -5,7 +5,7 @@
  * order they air. Everything that draws or checks a part goes through a SlotSpec, so the
  * main show and player channels share one renderer and one validator.
  */
-import { basePixels, colourOf, coloursOf, drawingIssue, geometry, PALETTE_RGB, type BasePattern, type Pixels } from './art';
+import { basePixels, colourOf, coloursOf, drawingIssue, geometry, hasPaint, PALETTE_RGB, type BasePattern, type Pixels } from './art';
 import { DRAW_ORDER, SLOTS } from './slots';
 
 export const MAIN = 'main';
@@ -61,7 +61,6 @@ export const mainDef = (n: number): ChannelDef => {
   };
 };
 
-export const seasonDays = (def: ChannelDef) => def.parts.length + 1;
 export const finaleDay = (def: ChannelDef) => def.parts.length + 1;
 export const specFor = (def: ChannelDef, key: string) => def.parts.find((p) => p.key === key) ?? null;
 export const partForDay = (def: ChannelDef, day: number) => def.parts[day - 1] ?? null;
@@ -88,7 +87,7 @@ export const compose = (def: ChannelDef, n: number, base: BasePattern, parts: Re
     const px = parts[key];
     if (!spec || !px) continue;
     // Once a head is stitched on, it replaces whatever head the body came with.
-    const skip = key === 'body' && parts.head ? g.plainHead : null;
+    const skip = key === 'body' && parts.head && hasPaint(parts.head) ? g.plainHead : null;
     const colours = coloursOf(px);
     for (let gy = 0; gy < spec.h; gy++)
       for (let gx = 0; gx < spec.w; gx++) {
@@ -127,14 +126,8 @@ export const maskOf = (spec: SlotSpec): boolean[] => spec.mask.split('').map((c)
 /** Why a drawing doesn't fit a part, or null if it does. */
 export const drawingProblem = (pixels: unknown, spec: SlotSpec): string | null => drawingIssue(pixels, spec.w * spec.h, (i) => spec.mask[i] === '1', 'That drawing is the wrong size');
 
-/**
- * One part of a pitch: its box has its top-left corner at (x, y) on the creature canvas and
- * is w x h canvas pixels (one drawing grid square, n x n, if not given).
- */
-export type PitchPart = { name: string; x: number; y: number; w?: number; h?: number; behind: boolean };
 /** The smallest side a part's box may have, in canvas pixels. */
 export const minBox = (n: number) => Math.max(4, n >> 2);
-export type Pitch = { title: string; parts: PitchPart[] };
 
 /**
  * Turns a pitch into slot specs, or says what's wrong. Every part gets a box of its own,

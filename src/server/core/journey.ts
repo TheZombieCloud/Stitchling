@@ -6,16 +6,17 @@ import { telemetry } from '@devvit/analytics/server/reddit';
  *
  *   Voting on a show's day
  *     App.Ready           client, when the post is interactive
- *     Journey.Start       client, on the tap that votes
+ *     Journey.Start       client, on the tap that casts the first vote of the day
  *     Journey.End         server, when the vote is recorded (score = the voter's streak)
- *     Journey.Interaction client, for: flip channel, change vote, open the Lab, how it
- *                         works, leaderboard, join, pitch a show
+ *     Journey.Interaction client, for: flip channel, vote again, open the Lab, how it
+ *                         works, leaderboard, Hall of Fame, join, pitch a show, suggest a
+ *                         name, share
  *
  *   Drawing a part in the Lab
  *     App.Ready           client, when the Lab is interactive
- *     Journey.Start       client, on the first stroke
+ *     Journey.Start       client, when the drawing is submitted
  *     Journey.End         server, when the drawing is accepted
- *     Journey.Interaction client, for: any-colour picker, upvote, report, post drawing
+ *     Journey.Interaction client, for: opening the drawing's post, share, report a show idea
  *
  * The client sends its journey id in the x-devvit-journey-id header with the request that
  * ends the journey, so the end is recorded by the server and can't be faked.

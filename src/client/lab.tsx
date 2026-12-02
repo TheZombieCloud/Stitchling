@@ -2,11 +2,11 @@ import './index.css';
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { navigateTo, showToast } from '@devvit/web/client';
-import type { LabResponse, ModQueueResponse, PitchesResponse, PitchView, ShowLink, SubmitResponse } from '../shared/api';
+import type { LabResponse, LabWhen, ModQueueResponse, PitchesResponse, PitchView, ShowLink, SubmitResponse } from '../shared/api';
 import { basePixels, geometry, hasPaint, PALETTE, type BasePattern } from '../shared/art';
 import { compose, emptyFor, maskOf, MAX_PARTS, minBox, MIN_PARTS, PART_NAME_MAX, specFor, TITLE_MAX, type ChannelDef } from '../shared/channel';
 import { tidy } from '../shared/paint';
-import { call } from './api';
+import { call, copyToShare } from './api';
 import { appReady, interact, journeyEnded, journeyHeaders, startJourney } from './journey';
 import { Grid, Toolbar, usePaint } from './paintgrid';
 import { Creature, PartPreview, partsOf } from './pixels';
@@ -52,7 +52,7 @@ const Next = ({ items }: { items: string[] }) => (
 
 // ---------------------------------------------------------------- draw a part
 
-const Draw = ({ lab, onSent }: { lab: LabResponse; onSent: () => void }) => {
+const Draw = ({ lab, onSent, onWhen }: { lab: LabResponse; onSent: () => void; onWhen: (when: LabWhen) => void }) => {
   const spec = lab.target ? specFor(lab.def, lab.target.slot) : null;
   const mask = useMemo(() => (spec ? maskOf(spec) : []), [spec]);
   const paint = usePaint(spec?.w ?? 1, mask, spec ? emptyFor(spec) : '0');
@@ -89,8 +89,19 @@ const Draw = ({ lab, onSent }: { lab: LabResponse; onSent: () => void }) => {
         <Heading title="Nothing to draw" lead="Nothing to draw on this show right now. You can still pitch your own in the Shows tab." />
       </>
     );
-  const when = lab.casting ? 'the vote' : lab.target.nextSeason ? "the next creature's first vote" : "tomorrow's vote";
-  const heading = <Heading title={lab.label} em={lab.target.name} lead={lab.casting ? `No one has drawn this part yet. Voting starts when two drawings are in.` : `Your drawing becomes a post and goes into ${when}.`} />;
+  const when = lab.when === 'today' ? "today's vote" : lab.casting ? 'the vote' : lab.target.nextSeason ? "the next creature's first vote" : "tomorrow's vote";
+  // The two things that can be drawn right now: today's part (it joins the vote at once) and the next one.
+  const other = lab.other;
+  const choice = other && (
+    <div className="seg" role="group" aria-label="Which part to draw">
+      {(lab.when === 'today' ? [{ when: lab.when, label: lab.label }, other] : [other, { when: lab.when, label: lab.label }]).map((o) => (
+        <button key={o.when} className={o.when === lab.when ? 'on' : ''} aria-pressed={o.when === lab.when} onClick={() => o.when !== lab.when && onWhen(o.when)}>
+          {o.label.replace(/^Draw /, '')}
+        </button>
+      ))}
+    </div>
+  );
+  const heading = <Heading title={lab.label} em={lab.target.name} lead={lab.casting ? 'This part needs two drawings before voting starts.' : lab.when === 'today' ? 'Your drawing becomes a post and joins today’s vote right away.' : `Your drawing becomes a post and goes into ${when}.`} />;
   if (lab.closed)
     return (
       <>
@@ -114,7 +125,7 @@ const Draw = ({ lab, onSent }: { lab: LabResponse; onSent: () => void }) => {
     try {
       // A drawing is one journey: it starts when you submit your first strokes and the server ends it.
       await startJourney();
-      setSent(await call<SubmitResponse>('lab/submit', { name, pixels: tidy(pixels), library }, journeyHeaders()));
+      setSent(await call<SubmitResponse>('lab/submit', { name, pixels: tidy(pixels), library, when: lab.when }, journeyHeaders()));
       journeyEnded();
       onSent();
     } catch (e) {
@@ -130,7 +141,7 @@ const Draw = ({ lab, onSent }: { lab: LabResponse; onSent: () => void }) => {
         <Heading title={library ? `“${name}” is in the library` : `“${name}” is posted`} lead={library ? 'It fills in when players haven’t drawn enough.' : `It’s on the subreddit now, and it’s in ${when}.`} />
         <div className="panel sent">
           <PartPreview spec={spec} part={preview} size={96} />
-          {!library && <Next items={[`Your drawing is in ${when}.`, 'Players get a new vote every few minutes.', 'Most votes gets stitched on for good.']} />}
+          {!library && <Next items={[`Your drawing is in ${when}${lab.when === 'today' ? ', at the end of the line until it gets votes' : ''}.`, 'Players get a new vote every few minutes.', 'Most votes gets stitched on for good.']} />}
         </div>
         {sent.url && (
           <button
@@ -145,6 +156,17 @@ const Draw = ({ lab, onSent }: { lab: LabResponse; onSent: () => void }) => {
         )}
         {error && <div className="err">{error}</div>}
         <div className="links">
+          {sent.url && (
+            <button
+              className="link"
+              onClick={() => {
+                interact('share', 'my_drawing');
+                void copyToShare(`I drew “${name}” for the Stitchling creature. Vote for it: ${sent.url}`);
+              }}
+            >
+              Share it
+            </button>
+          )}
           <button
             className="link"
             onClick={() => {
@@ -164,6 +186,7 @@ const Draw = ({ lab, onSent }: { lab: LabResponse; onSent: () => void }) => {
   return (
     <>
       {heading}
+      {choice}
       {spec.key === 'body' ? (
         <div className="caption">
           Paint anywhere. The colours show where the{' '}
@@ -561,7 +584,7 @@ const Shows = ({ n, onDraw }: { n: number; onDraw: (show: string) => void }) => 
   const ideas = data.pitches;
   return (
     <>
-      <Heading title="More shows" em="shows" lead="Every show builds a different creature, one vote a day. Upvote the idea you want next, or pitch your own." />
+      <Heading title="More shows" em="shows" lead="Every show builds a different creature, one part a day. Upvote the idea you want next, or pitch your own." />
       <h2>On now</h2>
       {data.onNow.map(onAir)}
       <h2>Ideas</h2>
@@ -603,7 +626,16 @@ const Review = ({ n, egg }: { n: number; egg: BasePattern }) => {
     }
   };
 
-  const heading = <Heading title="Review" lead="Moderators only. Drawings are normal posts, so remove one like any other post and it’s out of the vote. Show ideas are reviewed here." />;
+  const dropName = async (id: string) => {
+    try {
+      await call('mod/name', { id });
+      load();
+    } catch (e) {
+      setError(errText(e));
+    }
+  };
+
+  const heading = <Heading title="Review" lead="Moderators only. Drawings are normal posts, so remove one like any other post and it’s out of the vote. Show ideas and suggested names are reviewed here." />;
   if (error)
     return (
       <>
@@ -621,6 +653,24 @@ const Review = ({ n, egg }: { n: number; egg: BasePattern }) => {
   return (
     <>
       {heading}
+      {q.names.length > 0 && (
+        <>
+          <h2>Names in a finale vote ({q.names.length})</h2>
+          {q.names.map((x) => (
+            <div key={x.id} className="panel onnow">
+              <div className="show-txt">
+                <b className="nm">“{x.name}”</b>
+                <span className="soft small">
+                  by u/{x.author} · {x.show}
+                </span>
+              </div>
+              <button className="btn ghost" onClick={() => void dropName(x.id)}>
+                Remove
+              </button>
+            </div>
+          ))}
+        </>
+      )}
       <h2>Show ideas ({q.pitches.length})</h2>
       {q.pitches.length === 0 && <div className="note">No ideas waiting to go on air.</div>}
       {q.pitches.map((p) => (
@@ -664,8 +714,9 @@ const App = () => {
   const [lab, setLab] = useState<LabResponse | null>(null);
   const [error, setError] = useState('');
   // `show` switches which show the Lab is for; without it the server keeps the one you were on.
-  const load = useCallback((show?: string) => {
-    call<LabResponse>(show ? `lab?c=${encodeURIComponent(show)}` : 'lab')
+  const load = useCallback((show?: string, when?: LabWhen) => {
+    const query = [show ? `c=${encodeURIComponent(show)}` : '', when ? `when=${when}` : ''].filter(Boolean).join('&');
+    call<LabResponse>(query ? `lab?${query}` : 'lab')
       .then(setLab)
       .catch((e: unknown) => setError(errText(e)));
   }, []);
@@ -717,7 +768,7 @@ const App = () => {
           </button>
         )}
       </div>
-      {tab === 'draw' && <Draw key={`${lab.def.id}:${lab.target?.slot ?? 'none'}`} lab={lab} onSent={() => load()} />}
+      {tab === 'draw' && <Draw key={`${lab.def.id}:${lab.target?.slot ?? 'none'}:${lab.when}`} lab={lab} onSent={() => load(undefined, lab.when)} onWhen={(when) => load(undefined, when)} />}
       {tab === 'shows' && <Shows n={lab.n} onDraw={(show) => (load(show), setTab('draw'))} />}
       {tab === 'review' && lab.isMod && <Review n={lab.n} egg={lab.egg} />}
       {tab === 'review' && !lab.isMod && <div className="note">Moderators only.</div>}

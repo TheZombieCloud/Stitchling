@@ -39,7 +39,6 @@ export const PALETTE_NAMES = ['empty', 'ink', 'white', 'sky', 'ember', 'gold', '
 export const C = { ink: 1, white: 2, sky: 3, ember: 4, gold: 5, rose: 6, ocean: 7, rust: 8, amber: 9, plum: 10, leaf: 11, pine: 12, lilac: 13, violet: 14, mist: 15, slate: 16 } as const;
 /** The order swatches are shown in: a light row, then each one's darker partner below it. */
 export const SWATCHES = [2, 3, 11, 5, 4, 6, 13, 15, 1, 7, 12, 9, 8, 10, 14, 16] as const;
-export const INK = C.ink;
 export const COLOURS = PALETTE.length;
 
 /**
@@ -82,7 +81,7 @@ export const cssOf = (rgb: number): string => `#${hexOf(rgb)}`;
 /** Every colour a drawing's cells can point at: the palette, then its own. */
 export const coloursOf = (pixels: Pixels): number[] => [...PALETTE_RGB, ...ownColours(pixels).map((h) => parseInt(h, 16))];
 
-/** Recolours for the Hall: Ascend is gold, Fossilize is stone. Any colour maps onto a ramp by its brightness. */
+/** Recolours for finished creatures: the one that holds the crown is gold, the rest are stone. Any colour maps onto a ramp by its brightness. */
 const toRgb = (hex: string) => parseInt(hex.slice(1), 16);
 const RAMPS = {
   gold: ['#5A3A0A', '#8A5A12', '#C9861F', '#E8A92E', '#FFD35C', '#FFE58A', '#FFF4C2'].map(toRgb),

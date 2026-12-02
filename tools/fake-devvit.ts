@@ -1,6 +1,6 @@
 /*
  * In-memory stand-in for '@devvit/web/server', for unit tests only (tools/test-loader.mjs).
- * Covers the Redis, Reddit, realtime and context calls Stitchling's server makes.
+ * Covers the Redis, Reddit and context calls Stitchling's server makes.
  */
 type ZMember = { member: string; score: number };
 
@@ -136,15 +136,7 @@ export const context = {
   postId: undefined as `t3_${string}` | undefined,
 };
 
-export const sent: { channel: string; msg: unknown }[] = [];
-export const realtime = {
-  async send(channel: string, msg: unknown) {
-    if (channel.includes(':')) throw new Error('no colons in channel names');
-    sent.push({ channel, msg });
-  },
-};
-
-export const posts: { id: string; title: string; runAs: string; postData: unknown; pinned?: boolean; score: number; removed?: boolean }[] = [];
+export const posts: { id: string; title: string; runAs: string; postData: unknown; pinned?: boolean; removed?: boolean; deleted?: boolean; flair?: string }[] = [];
 export const comments: { id: string; postId: string; text: string; runAs: string; sticky: boolean }[] = [];
 export const flairs = new Map<string, string>();
 /** Usernames the app subscribed to the subreddit, as them. */
@@ -154,7 +146,7 @@ export const users = new Map<string, { createdAt: Date; mod: boolean }>();
 export const reddit = {
   async submitCustomPost(o: { title: string; runAs?: string; postData?: unknown }) {
     const id = `t3_${posts.length + 1}`;
-    const post: (typeof posts)[number] = { id, title: o.title, runAs: o.runAs ?? 'APP', postData: o.postData, score: 1 };
+    const post: (typeof posts)[number] = { id, title: o.title, runAs: o.runAs ?? 'APP', postData: o.postData };
     posts.push(post);
     return { id, sticky: async () => void (post.pinned = true) };
   },
@@ -167,15 +159,23 @@ export const reddit = {
     const u = users.get(id) ?? { createdAt: new Date(Date.now() - 400 * 86_400_000), mod: false };
     return { createdAt: u.createdAt, getModPermissionsForSubreddit: async () => (u.mod ? ['all'] : []) };
   },
+  /** The app's own account; the fake has none, so a reset relies on the posts it recorded. */
+  async getAppUser() {
+    return undefined;
+  },
   async getPostById(id: string) {
     const post = posts.find((p) => p.id === id);
-    return { id, numberOfComments: comments.filter((c) => c.postId === id).length, score: post?.score ?? 0, isRemoved: () => !!post?.removed, isSpam: () => false };
+    return { id, numberOfComments: comments.filter((c) => c.postId === id).length, isRemoved: () => !!post?.removed, isSpam: () => false, delete: async () => void (post && (post.deleted = true)), remove: async () => void (post && (post.removed = true)), unsticky: async () => void (post && (post.pinned = false)) };
   },
   async getCurrentSubreddit() {
     return { getUserFlair: async ({ usernames }: { usernames: string[] }) => ({ users: usernames.map((u) => ({ flairText: flairs.get(u) ?? '' })) }) };
   },
   async subscribeToCurrentSubreddit() {
     joins.push(context.username ?? '');
+  },
+  async setPostFlair(o: { postId: string; text: string }) {
+    const post = posts.find((p) => p.id === o.postId);
+    if (post) post.flair = o.text;
   },
   async setUserFlair(o: { username: string; text: string }) {
     flairs.set(o.username, o.text);

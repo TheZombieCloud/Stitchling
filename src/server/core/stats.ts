@@ -4,29 +4,19 @@ import { K, num } from './store';
 import { MAIN } from '../../shared/channel';
 
 /*
- * Analytics (docs/SPEC.md section 9), logged from day one.
+ * Analytics, logged from day one.
  *
  *   stats:{s}:{d}  hash
- *     voteChanges, submissions, approvals, rejections, libraryFallbacks, pitchComments,
- *     drawingPosts, modSessions, modSeconds, pvp ('1' if both options were player drawings),
+ *     submissions (drawings sent in), names (names suggested on a finale),
+ *     libraryFallbacks (starter parts used to fill a vote), modSessions, modSeconds,
  *     comments (non-app comments on the day's post, counted at resolve), voters (at resolve),
  *     libraryWinRate:{partId} (logged at resolve)
- *   stats:season  hash  s{S}:firstTailFromPrevFinal -> '1' | '0'
+ *   stats:season  hash  s{S}:firstBodyFromPrevFinal -> '1' | '0' (the season's body was drawn during the previous season's last two days)
  *
  * Unique voters and returning voters are computed from the votes hashes when the report is
  * asked for, so nothing extra is stored for them.
  */
-export type Counter =
-  | 'voteChanges'
-  | 'submissions'
-  | 'approvals'
-  | 'rejections'
-  | 'reports'
-  | 'libraryFallbacks'
-  | 'pitchComments'
-  | 'drawingPosts'
-  | 'modSessions'
-  | 'modSeconds';
+export type Counter = 'names' | 'submissions' | 'libraryFallbacks' | 'modSessions' | 'modSeconds';
 
 export const count = async (c: string, s: number, d: number, what: Counter, by = 1) => {
   try {
@@ -59,9 +49,8 @@ export const report = async (season: number, today: number): Promise<string> => 
     const v = await voters(season, d);
     v.forEach((x) => seasonVoters.add(x));
     lines.push(
-      `Day ${d}: ${v.size} voters, ${num(st.voteChanges)} changes, ${num(st.submissions)} drawings (${num(st.approvals)} approved, ${num(st.rejections)} rejected), ` +
-        `${num(st.libraryFallbacks)} library fallbacks, pvp ${st.pvp === '1' ? 'yes' : 'no'}, ${num(st.pitchComments)} pitch comments, ` +
-        `${st.comments ?? '?'} other comments, mod ${Math.round(num(st.modSeconds) / 60)} min in ${num(st.modSessions)} sessions`
+      `Day ${d}: ${v.size} voters, ${num(st.submissions)} drawings, ${num(st.names)} names suggested, ${num(st.libraryFallbacks)} starter parts used, ` +
+        `${st.comments ?? '?'} comments, mod ${Math.round(num(st.modSeconds) / 60)} min in ${num(st.modSessions)} sessions`
     );
   }
   const d2 = await voters(season, 2);
@@ -72,7 +61,7 @@ export const report = async (season: number, today: number): Promise<string> => 
     const prev = new Set<string>();
     for (let d = 1; d <= SEASON_DAYS; d++) (await voters(season - 1, d)).forEach((x) => prev.add(x));
     lines.push(`Season ${season - 1} voters back on season ${season} day 1: ${overlap(prev, day1)} of ${prev.size}`);
-    const tail = await redis.hGet('stats:season', `s${season}:firstTailFromPrevFinal`);
+    const tail = await redis.hGet('stats:season', `s${season}:firstBodyFromPrevFinal`);
     lines.push(`Season ${season}'s body was drawn on the last two days of season ${season - 1}: ${tail === undefined ? 'not decided yet' : tail === '1' ? 'yes' : 'no'}`);
   }
   return lines.join('\n');

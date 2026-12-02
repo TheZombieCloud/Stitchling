@@ -3,8 +3,8 @@ import { all, any, both, box, cap, disc, ell, moved, not, painter, path, tri, ty
 import type { Slot } from './slots';
 
 /*
- * The starter library: the developer's own parts for every slot, so cold start always has
- * options (docs/SPEC.md section 7). Each is drawn with the shape toolkit in draw.ts, in the
+ * The starter library: the developer's own parts for every slot, so a vote always has
+ * something in it even when no player has drawn that part. Each is drawn with the shape toolkit in draw.ts, in the
  * slot's own grid coordinates for a 32 grid, and only ever inside the slot's mask.
  */
 

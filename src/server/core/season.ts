@@ -1,24 +1,27 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import { BASE_PATTERNS } from '../../shared/art';
+import { claimCrown } from './crown';
+import { starterNames } from './names';
+import { flairPost } from './postflair';
 import { finaleDay, MAIN, partForDay, type ChannelDef } from '../../shared/channel';
 import { getConfig } from '../../shared/config';
-import { cutoffMinutes, dateIn, hash32, minutesIn, seededPick, share, shouldRetire } from '../../shared/rules';
+import { cutoffMinutes, dateIn, hash32, minutesIn, seededPick, share, shouldRetire, dayFlair } from '../../shared/rules';
 import { getDef, onAir, playerChannelsOnAir, saveDef } from './channels';
 import { refreshFlair } from './flair';
-import { baseOf, creatureOf, getDay, history, postUrl, tallyOf, todayPost, type Day } from './game';
+import { baseOf, creatureOf, getDay, history, postUrl, tallyOf, todayPost, type Day, pruneOptions } from './game';
 import { getLibraryRecord, getPart, labPool, libraryFor, seedLibrary, setLibraryRecord, isLive, setStatus, type Part } from './parts';
 import { topPitch, markAired } from './pitches';
 import { count, note } from './stats';
-import { getMeta, K, num, setPostRef, zAll } from './store';
+import { getMeta, K, num, setPostRef, zAll, isPostId } from './store';
 import { isDevName } from './users';
 
 /*
  * The day cycle (docs/SPEC.md section 4) for every channel on air: open -> Lab cutoff ->
- * resolve -> closed. A player channel's day can also be a casting call: no options yet, the
- * Lab collects drawings for today's part, and voting starts once two are approved and checked.
+ * resolve -> closed. A player channel's day can also be waiting for drawings: no options yet, the
+ * Lab collects drawings for today's part, and voting starts once two drawings are in.
  *
  * Resolve is idempotent. Each run of a day is keyed by (channel, season, day, round); round
- * goes up when a day rolls over (no votes) or a casting call carries on. Every step records
+ * goes up when a day rolls over (no votes) or is still waiting for drawings. Every step records
  * itself in resolveStep before the next starts, so a re-run resumes and a second full run
  * does nothing.
  */
@@ -30,10 +33,10 @@ const today = () => dateIn(getConfig().DAY_TIMEZONE, now());
 
 const dayTitle = (def: ChannelDef, s: number, d: number, casting: boolean) => {
   const spec = partForDay(def, d);
-  if (def.id === MAIN) return spec ? `${PHRASE} · Day ${d}: the ${spec.name} · Season ${s}` : `${PHRASE} all week · Season ${s} finale: Fossilize or Ascend?`;
+  if (def.id === MAIN) return spec ? `${PHRASE} · Day ${d}: the ${spec.name} · Season ${s}` : `${PHRASE} all week · Season ${s} finale: name the creature`;
   const ch = `CH ${def.number} “${def.title}”`;
-  if (!spec) return `${ch} · Finale: Fossilize or Ascend?`;
-  return casting ? `${ch} · Casting call: draw the ${spec.name}` : `${ch} · Day ${d}: the ${spec.name} · ${PHRASE}`;
+  if (!spec) return `${ch} · Finale: name the creature`;
+  return casting ? `${ch} · Drawings wanted: draw the ${spec.name}` : `${ch} · Day ${d}: the ${spec.name} · ${PHRASE}`;
 };
 
 const artistLabel = (p: Part | null, mention: boolean) => {
@@ -49,14 +52,14 @@ const artistLabel = (p: Part | null, mention: boolean) => {
 const todayQuestion = async (def: ChannelDef, d: number, day: { casting: boolean; options: string[] } | null | undefined): Promise<string> => {
   if (!day) return '';
   const spec = partForDay(def, d);
-  if (!spec) return 'It’s the finale. Does the creature turn to stone (Fossilize) or gold (Ascend)? Vote on the post and tell us why below.';
-  if (day.casting) return `Nobody has drawn the ${spec.name} yet. Draw one in the Lab. Voting starts once there are two.`;
+  if (!spec) return 'It’s the finale: the creature is finished and needs a name. Suggest one on the post, or vote for the one you like. The finished creature whose naming day gets the most voters holds the crown.';
+  if (day.casting) return `The ${spec.name} needs two drawings before there can be a vote. Draw one in the Lab.`;
   const parts = (await Promise.all(day.options.map((id) => getPart(id)))).filter((p) => p !== null);
   // Reddit only notifies the first few names in a comment, so no more than three are written out.
   const named = parts.slice(0, 3).map((p) => artistLabel(p, true));
   const more = parts.length - named.length;
   const list = named.join(', ') + (more > 0 ? ` and ${more} more` : '');
-  return `${parts.length} drawings are up for the ${spec.name} today: ${list}. Which one should it get? Vote on the post (you get a new vote every few minutes) and argue for your pick below.`;
+  return `${parts.length} drawings are up for the ${spec.name} today: ${list}. Which one should it get? Vote on the post (you get a new vote every ${getConfig().VOTE_COOLDOWN_MINUTES} minutes) and argue for your pick below.`;
 };
 
 const createDayPost = async (def: ChannelDef, s: number, d: number, casting: boolean) => {
@@ -68,6 +71,23 @@ const createDayPost = async (def: ChannelDef, s: number, d: number, casting: boo
     textFallback: { text: `${title}. Open this post on new Reddit or the app to watch and vote.` },
   });
   await setPostRef(post.id, { kind: 'day', c: def.id, s, d });
+  const flair = dayFlair(def.number, d, partForDay(def, d)?.name ?? null, casting, false);
+  await flairPost(post.id, flair.kind, flair.text);
+  // The main show's post for today is pinned to the top, and the one before it is unpinned.
+  if (def.id === MAIN) {
+    const before = await redis.get(K.pinnedDay);
+    try {
+      if (before && before !== post.id && isPostId(before)) await (await reddit.getPostById(before)).unsticky();
+    } catch (error) {
+      console.warn('unpinning yesterday’s post failed', error);
+    }
+    try {
+      await post.sticky(1);
+      await redis.set(K.pinnedDay, post.id);
+    } catch (error) {
+      console.warn('pinning today’s post failed', error);
+    }
+  }
   return post;
 };
 
@@ -78,7 +98,7 @@ const createDayPost = async (def: ChannelDef, s: number, d: number, casting: boo
 export const ensureBoardPost = async (): Promise<string> => {
   const have = await redis.get(K.boardPost);
   if (have) return have;
-  const title = 'Leaderboard: top artists and longest voting streaks';
+  const title = 'Leaderboard and Hall of Fame: top artists, longest streaks, every finished creature';
   const post = await reddit.submitCustomPost({
     title,
     entry: 'default',
@@ -86,9 +106,10 @@ export const ensureBoardPost = async (): Promise<string> => {
     textFallback: { text: `${title}. Open this post on new Reddit or the app to see the standings.` },
   });
   await setPostRef(post.id, { kind: 'board' });
+  await flairPost(post.id, 'board', 'Leaderboard');
   await redis.set(K.boardPost, post.id);
   try {
-    await post.sticky();
+    await post.sticky(2);
   } catch (error) {
     console.warn('pinning the leaderboard failed', error);
   }
@@ -149,7 +170,8 @@ const writeDay = async (c: string, s: number, d: number, f: DayFields) => {
 
 /** Sets up day d of a channel: the finale, or a part's drawings, or "drawings wanted". */
 const prepareDay = async (def: ChannelDef, s: number, d: number, round: number) => {
-  if (d === finaleDay(def)) return writeDay(def.id, s, d, { slot: '', options: ['fossilize', 'ascend'], casting: false, round });
+  // The finale is the naming vote. It opens with two starter names; players add their own during the day.
+  if (d === finaleDay(def)) return writeDay(def.id, s, d, { slot: '', options: await starterNames(def.id, s, d), casting: false, round });
   const spec = partForDay(def, d)!;
   const options = await optionsFor(def.id, s, spec.key, { s, d });
   if (!options) return writeDay(def.id, s, d, { slot: spec.key, options: [], casting: true, round });
@@ -192,7 +214,7 @@ export const startSeason = async (): Promise<string> => {
   }
 };
 
-/** Puts the top approved pitches on air while there are free player slots. Returns new post ids. */
+/** Puts the most-upvoted show ideas on air while there are free player channels. Returns new post ids. */
 export const launchChannels = async (): Promise<string[]> => {
   const cfg = getConfig();
   const launched: string[] = [];
@@ -217,7 +239,7 @@ export const launchChannels = async (): Promise<string[]> => {
   return launched;
 };
 
-/** labCutoff: once the cutoff time has passed today, close Lab submissions and upvotes on every channel. */
+/** labCutoff: once the cutoff time has passed today, close the Lab for the day on every channel. */
 export const cutoffIfDue = async (force = false): Promise<number> => {
   const cfg = getConfig();
   let closed = 0;
@@ -235,7 +257,7 @@ export const cutoffIfDue = async (force = false): Promise<number> => {
   return closed;
 };
 
-/** resolveDay: resolve every channel whose day has passed (or all, if `force`), then fill free slots. */
+/** resolveDay: resolve every channel whose day has passed (or all, if `force`), then put the top show ideas into free channels. */
 export const resolveIfDue = async (force = false): Promise<string> => {
   const out: string[] = [];
   for (const c of await onAir()) {
@@ -245,16 +267,31 @@ export const resolveIfDue = async (force = false): Promise<string> => {
     if (!day || (!force && day.date >= today())) continue;
     out.push(`${c}: ${await resolveDay(day)}`);
   }
-  const launched = await launchChannels();
+  // A new show only starts when a day turns over (midnight), so an idea has had a day to be upvoted or reported.
+  const launched = out.length || force ? await launchChannels() : [];
   if (launched.length) out.push(`launched ${launched.length} channel(s)`);
   return out.join('; ') || 'nothing due';
 };
 
 type Steps = Record<string, string>;
 
+/** What happened to the crown when a creature was named, kept with the resolve steps so a re-run says the same. */
+type CrownResult = { took: boolean; holder: string; holderVoters: number; over: string };
+const parseCrown = (raw: string | undefined): CrownResult | null => {
+  if (!raw) return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (typeof v !== 'object' || v === null) return null;
+    return { took: Reflect.get(v, 'took') === true, holder: String(Reflect.get(v, 'holder') ?? ''), holderVoters: Number(Reflect.get(v, 'holderVoters')) || 0, over: String(Reflect.get(v, 'over') ?? '') };
+  } catch {
+    return null;
+  }
+};
+
 /** The resolve steps of docs/SPEC.md section 4 for one channel's day, each done at most once. */
-export const resolveDay = async (day: Day): Promise<string> => {
+export const resolveDay = async (given: Day): Promise<string> => {
   const cfg = getConfig();
+  let day = given;
   const { c, s, d, round } = day;
   if (await redis.get(K.resolved(c, s, d, round))) return 'already resolved';
   const token = `${Date.now()}:${Math.random()}`;
@@ -271,7 +308,7 @@ export const resolveDay = async (day: Day): Promise<string> => {
       await redis.hSet(stepKey, { [step]: value });
     };
 
-    // A casting call: if two checked drawings are ready, today's post becomes the vote.
+    // A day waiting for drawings: once two are in, today's post becomes the vote.
     if (day.casting) {
       if (!steps.cast) {
         await prepareDay(def, s, d, round + 1);
@@ -282,19 +319,27 @@ export const resolveDay = async (day: Day): Promise<string> => {
       const after = await getDay(c, s, d);
       if (after && !after.casting && after.postId && !steps.castComment) {
         await stickyComment(after.postId, `The drawings are in. ${await todayQuestion(def, d, after)}`);
+        const live = dayFlair(def.number, d, partForDay(def, d)?.name ?? null, false, false);
+        await flairPost(after.postId, live.kind, live.text);
         await done('castComment');
       }
       return after?.casting ? `still casting day ${d}` : `cast day ${d}`;
     }
 
     const finale = d === finaleDay(def);
+    // A drawing whose post was removed during the day is out before the count.
+    if (!finale) day = { ...day, options: await pruneOptions(c, s, d) };
     // The option with the most votes wins. A tie goes to a fixed draw for this subreddit and day.
     const tally = await tallyOf(c, s, d, day.options);
     const total = Object.values(tally).reduce((x, y) => x + y, 0);
     const draw = (id: string) => hash32(`${context.subredditId}|${c}|${s}|${d}|${id}`);
-    const order = [...day.options].sort((x, y) => (tally[y] ?? 0) - (tally[x] ?? 0) || draw(x) - draw(y));
+    // On equal votes a player's drawing (or name) always beats a starter one; after that, the fixed draw.
+    const fromLibrary = new Set<string>();
+    for (const id of day.options) if ((await getPart(id))?.isLibrary) fromLibrary.add(id);
+    const lib = (id: string) => (fromLibrary.has(id) ? 1 : 0);
+    const order = [...day.options].sort((x, y) => (tally[y] ?? 0) - (tally[x] ?? 0) || lib(x) - lib(y) || draw(x) - draw(y));
     const rolled = total === 0;
-    const winId = rolled ? '' : (steps.winner && day.options.includes(steps.winner) ? steps.winner : (order[0] ?? ''));
+    const winId = rolled ? '' : steps.winner && day.options.includes(steps.winner) ? steps.winner : (order[0] ?? '');
     if (!steps.winner) await done('winner', rolled ? 'none' : winId);
     const loseId = rolled ? '' : (order.find((id) => id !== winId) ?? '');
     const winShare = rolled ? 0 : share(tally[winId] ?? 0, total);
@@ -322,7 +367,7 @@ export const resolveDay = async (day: Day): Promise<string> => {
         await redis.zAdd(K.boardArtists, { member: wp.authorId, score: wins });
         await redis.hIncrBy(K.seasonWins(c, s), wp.authorId, 1);
       }
-      if (c === MAIN && wp && d === 1 && s > 1) await redis.hSet('stats:season', { [`s${s}:firstTailFromPrevFinal`]: wp.createdSeason === s - 1 && wp.createdDay >= finaleDay(def) - 1 ? '1' : '0' });
+      if (c === MAIN && wp && d === 1 && s > 1) await redis.hSet('stats:season', { [`s${s}:firstBodyFromPrevFinal`]: wp.createdSeason === s - 1 && wp.createdDay >= finaleDay(def) - 1 ? '1' : '0' });
       await done('applied');
     }
 
@@ -333,9 +378,19 @@ export const resolveDay = async (day: Day): Promise<string> => {
       await done('snapshot');
     }
 
-    // Finale: the Hall, badges, then the next season (main) or the end of the run (player channel).
+    // Finale: the name, the crown, the Hall, badges, then the next season (main) or the end of the run (player channel).
+    const named = !rolled && finale ? ((await getPart(winId))?.name ?? 'the creature') : '';
+    const voters = !rolled && finale ? await redis.hLen(K.votes(c, s, d)) : 0;
+    let crown: CrownResult = { took: false, holder: '', holderVoters: 0, over: '' };
     if (!rolled && finale) {
-      const outcome = winId === 'fossilize' ? 'fossilize' : 'ascend';
+      // The finished creature whose naming day drew the most voters holds the crown.
+      const saved = parseCrown(steps.crown);
+      if (saved) crown = saved;
+      else {
+        const r = await claimCrown(c, s, named, voters);
+        crown = { took: r.took, holder: r.holder.name, holderVoters: r.holder.voters, over: r.took ? (r.before?.name ?? '') : '' };
+        await done('crown', JSON.stringify(crown));
+      }
       if (!steps.hall) {
         const hist = await history(c, s);
         const credits = [];
@@ -344,23 +399,35 @@ export const resolveDay = async (day: Day): Promise<string> => {
           const p = snap.winner ? await getPart(snap.winner) : null;
           if (spec && p) credits.push({ slot: spec.key, name: spec.name, part: p.id, artist: p.isLibrary ? null : p.authorName, share: share(...(await shareFor(c, s, snap.day, p.id))) });
         }
-        const entry = { def, season: s, outcome, base: await baseOf(c, s), creature: await creatureOf(c, s), history: hist, credits };
+        const entry = { def, season: s, name: named, voters, base: await baseOf(c, s), creature: await creatureOf(c, s), history: hist, credits };
         await redis.zAdd(K.hall, { member: JSON.stringify(entry), score: Date.now() });
         await done('hall');
       }
-      if (outcome === 'ascend' && !steps.badges) {
-        for (const [artistId] of Object.entries(await redis.hGetAll(K.seasonWins(c, s)))) await redis.hIncrBy(K.user(artistId), 'badges', 1);
+      // A badge for every artist with a part on a creature that takes the crown.
+      if (crown.took && !steps.badges) {
+        // their flair shows it at once (an artist who never voted has a name only on their drawings)
+        const artistNames = new Map<string, string>();
+        for (const id of Object.values(await creatureOf(c, s))) {
+          const p = await getPart(id);
+          if (p && !p.isLibrary) artistNames.set(p.authorId, p.authorName);
+        }
+        for (const [artistId] of Object.entries(await redis.hGetAll(K.seasonWins(c, s)))) {
+          await redis.hIncrBy(K.user(artistId), 'badges', 1);
+          const name = artistNames.get(artistId);
+          if (name) await refreshFlair(artistId, name);
+        }
         await done('badges');
       }
       if (!steps.hallPost) {
         const show = c === MAIN ? `the season ${s} creature` : `CH ${def.number} “${def.title}”`;
         const post = await reddit.submitCustomPost({
-          title: `Hall of Fame: ${show} was ${outcome === 'ascend' ? 'Ascended' : 'Fossilized'}`,
+          title: `Hall of Fame: “${named}”, ${show}${crown.took ? ', takes the crown' : ''}`,
           entry: 'default',
           postData: { kind: 'hall', c, s },
-          textFallback: { text: `${show} is finished. Open this post to see the creature and its timelapse.` },
+          textFallback: { text: `“${named}”, ${show}, is finished. Open this post to see the creature and its timelapse.` },
         });
         await setPostRef(post.id, { kind: 'hall', c, s });
+        await flairPost(post.id, 'hall', 'Hall of Fame');
         await done('hallPost', post.id);
       }
       if (!steps.hallCredits && steps.hallPost?.startsWith('t3_')) {
@@ -413,7 +480,11 @@ export const resolveDay = async (day: Day): Promise<string> => {
       const todayLine = await todayQuestion(def, next.d, nd);
       let text: string;
       if (rolled) text = `Nobody voted yesterday, so the same drawings are back. ${todayLine}`;
-      else if (finale) text = `The creature was ${winId === 'fossilize' ? 'Fossilized' : 'Ascended'} with ${winShare}% of the vote. It's in the Hall of Fame now. ${ends ? 'That’s the end of this show. Thanks for playing.' : `Season ${s + 1} starts today with a new body. ${todayLine}`}`;
+      else if (finale) {
+        const crowd = `${voters} ${voters === 1 ? 'player' : 'players'} voted`;
+        const crownLine = !crown.took ? `${crowd}, not enough to beat “${crown.holder}” (${crown.holderVoters}), which keeps the crown.` : crown.over ? `${crowd}, more than “${crown.over}” drew, so “${named}” takes the crown.` : `${crowd}, and “${named}” is the first to hold the crown.`;
+        text = `The creature is named “${named}”, with ${winShare}% of the votes. ${crownLine} It's in the Hall of Fame now. ${ends ? 'That’s the end of this show. Thanks for playing.' : `Season ${s + 1} starts today. ${todayLine}`}`;
+      }
       else {
         const [wp, lp] = await Promise.all([getPart(winId), getPart(loseId)]);
         text = `${artistLabel(wp, true)} won with ${winShare}% of the votes. ${artistLabel(lp, false)} came second with ${runnerShare}%. ${todayLine}`;
@@ -426,6 +497,9 @@ export const resolveDay = async (day: Day): Promise<string> => {
     // 6. Yesterday's post closes; the meta moves to tomorrow.
     if (!steps.closed) {
       if (!rolled) await redis.hSet(K.day(c, s, d), { status: 'closed' });
+      // the post that just closed says so in its flair (a rolled-over day's old post closes too)
+      const closing = dayFlair(def.number, d, partForDay(def, d)?.name ?? null, false, true);
+      if (day.postId) await flairPost(day.postId, closing.kind, closing.text);
       if (!ends) await redis.hSet(K.meta(c), { currentSeason: String(next.s), currentDay: String(next.d), dayState: 'open' });
       await done('closed');
     }
@@ -443,8 +517,7 @@ export const resolveDay = async (day: Day): Promise<string> => {
       if (day.postId) {
         try {
           const post = await reddit.getPostById(day.postId as `t3_${string}`);
-          const pitch = num(await redis.hGet(K.stats(c, s, d), 'pitchComments'));
-          await note(c, s, d, { comments: String(Math.max(0, post.numberOfComments - pitch - (day.resultCommentId ? 1 : 0))) });
+          await note(c, s, d, { comments: String(Math.max(0, post.numberOfComments - (day.resultCommentId ? 1 : 0))) });
         } catch (error) {
           console.warn('comment count failed', error);
         }

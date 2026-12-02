@@ -1,7 +1,7 @@
 /*
  * Demo-only stand-in for '@devvit/web/client' (aliased in demo/vite.config.ts), so the real
  * client runs outside Reddit: expanded mode opens the entry's page, toasts are drawn by the
- * page, links to Reddit just say where they'd go, and realtime is quiet.
+ * page, and links to Reddit just say where they'd go.
  */
 const toast = (text: string) => {
   const el = document.createElement('div');
@@ -26,6 +26,3 @@ export const exitExpandedMode = () => history.back();
 
 export const getWebViewMode = () => (location.pathname.endsWith('splash.html') ? 'inline' : 'expanded');
 
-export const connectRealtime = (_opts: unknown) => ({ disconnect: async () => undefined });
-
-export const disconnectRealtime = async (_channel: string) => undefined;

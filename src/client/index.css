@@ -6,7 +6,8 @@
 /*
  * Stitchling TV: each day is a live episode. The post is a broadcast frame: a LIVE bug and
  * countdown, the creature on a spotlit stage, a lower-third with the question and a news
- * ticker, and the two contestants (the two player drawings). Tapping a contestant votes.
+ * ticker, and a strip of every drawing in today's vote. One button votes for the drawing
+ * in the middle of the strip.
  */
 :root {
   --studio: #120d26;
@@ -17,8 +18,6 @@
   --dim: #8d84b8;
   --gold: #ffcf2e;
   --live: #ff2d55;
-  --opt-a: #ff8a3d;
-  --opt-b: #4ab3ff;
   --head: 'Barlow Condensed', 'Arial Narrow', sans-serif;
   --body: 'Barlow', system-ui, sans-serif;
   color-scheme: dark;
@@ -202,12 +201,6 @@ canvas.px {
   max-width: 96%;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.tag.a {
-  background: var(--opt-a);
-}
-.tag.b {
-  background: var(--opt-b);
 }
 .tag.gold {
   background: var(--gold);
@@ -418,17 +411,6 @@ canvas.px {
   background: var(--gold);
   color: var(--studio);
 }
-.status {
-  font: 600 12.5px/1.3 var(--body);
-  color: var(--soft);
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.status b {
-  color: #fff;
-}
 
 /* the one big button */
 .cta {
@@ -507,28 +489,48 @@ canvas.px {
   text-align: center;
 }
 
-/* finale and Hall credits */
-.credits {
+/* the Hall of Fame tab of the pinned post: finished creatures side by side, swiped like the vote */
+.fame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.fame::-webkit-scrollbar {
+  display: none;
+}
+.fame.empty {
+  justify-content: center;
+}
+.famed {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 2px;
-  min-width: 0;
-  font-size: 11.5px;
-  background: rgba(0, 0, 0, 0.45);
-  padding: 6px 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.06);
+  max-width: 180px;
 }
-.credits div {
-  display: grid;
-  grid-template-columns: 62px 1fr auto;
-  gap: 6px;
-  align-items: baseline;
-}
-.credits b {
-  font: 800 11px var(--head);
-  letter-spacing: 0.06em;
+.famed b {
+  font: 800 15px/1.1 var(--head);
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+  max-width: 100%;
+}
+.famed span {
+  font-size: 12px;
+  color: var(--soft);
+}
+.famed.crowned span {
   color: var(--gold);
 }
+
+/* finale and Hall credits */
+
 .clip {
   white-space: nowrap;
   overflow: hidden;
@@ -783,41 +785,6 @@ canvas.px {
   align-items: center;
   color: var(--soft);
 }
-.cards {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 10px 6px 8px;
-  background: rgba(255, 255, 255, 0.07);
-  border-top: 4px solid var(--c, rgba(255, 255, 255, 0.2));
-  text-align: center;
-  min-width: 0;
-}
-.card.on {
-  --c: var(--gold);
-}
-.card .nm {
-  font: 800 15px/1 var(--head);
-  text-transform: uppercase;
-  overflow-wrap: anywhere;
-}
-.card .by {
-  font-size: 11px;
-  color: var(--soft);
-}
-.card .badge {
-  font: 800 11px var(--head);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  background: rgba(255, 255, 255, 0.15);
-  padding: 3px 6px;
-}
 .btn {
   border: 0;
   padding: 8px 12px;
@@ -1041,11 +1008,6 @@ canvas.px {
   opacity: 0.35;
   text-decoration: none;
 }
-.link.left {
-  align-self: flex-start;
-  font-size: 12.5px;
-  padding: 4px 0;
-}
 
 /* the Lab: one heading and one line per tab */
 .heading {
@@ -1265,7 +1227,7 @@ canvas.px {
 .board .you b {
   color: var(--gold);
 }
-/* the Lab: reporting a drawing is small and out of the way */
+/* the Lab: reporting a show idea is small and out of the way */
 .link.report {
   font-size: 11.5px;
   opacity: 0.75;

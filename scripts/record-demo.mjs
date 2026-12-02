@@ -114,7 +114,7 @@ await record('1-feed-vote', 512, async ({ go, wait, tap, button, page }) => {
   await tap(button(/^Vote for/), 2500);
 });
 
-// 2. From the post to the Lab: draw tomorrow's eyes, name and pitch them, send them, post the pitch.
+// 2. From the post to the Lab: draw tomorrow's eyes, name them and submit; the drawing becomes a post.
 await record('2-lab-draw', 844, async ({ go, wait, tap, button, page, mark }) => {
   await go('splash.html?s=voted&reset=1');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -181,13 +181,13 @@ await record('2-lab-draw', 844, async ({ go, wait, tap, button, page, mark }) =>
   await tap(button(/^Submit/), 2800);
 });
 
-// 3. Upvote: your drawing is already there; upvote others, take one back, report one.
+// 3. A drawing's own post in the subreddit.
 await record('3-drawing-post', 512, async ({ go, wait }) => {
   await go('splash.html?s=drawing&reset=1');
   await wait(5000);
 });
 
-// 4. Moderators: remove a reported show idea, reject a reported drawing, approve drawings for the vote.
+// 4. Moderators: keep or remove a reported show idea.
 await record('4-mod-review', 844, async ({ go, wait, tap, button }) => {
   await go('review.html?reset=1');
   await wait(1200);
@@ -196,13 +196,17 @@ await record('4-mod-review', 844, async ({ go, wait, tap, button }) => {
   await wait(800);
 });
 
-// 5. The finale: try the creature in stone and in gold, then vote.
+// 5. The finale: the finished creature needs a name. Look at the names, suggest one, then vote for someone else's.
 await record('5-finale', 512, async ({ go, wait, tap, button, page }) => {
   await go('splash.html?s=finale&reset=1');
-  await wait(2200);
-  await tap(button(/^Fossilize/), 1600);
-  await tap(button(/^Ascend/), 1600);
-  await tap(button(/^Vote for Ascend/), 2600);
+  await wait(1800);
+  await tap(button(/^Biscuit/), 1400);
+  await tap(button('Suggest a name'), 900);
+  await tap(page.locator('#creature-name'), 200);
+  await page.locator('#creature-name').pressSequentially('Captain Noodle', { delay: 70 });
+  await tap(button(/^Suggest “/), 1800);
+  await tap(button(/^Sir Wobbles/), 1200);
+  await tap(button(/^Vote for “Sir Wobbles”/), 2600);
 });
 
 // 6. The other posts: yesterday's closed post, a new account, the Hall, the leaderboard post, a player's drawing post.
@@ -251,7 +255,7 @@ await record('7-pitch-show', 844, async ({ go, wait, tap, button, page, mark }) 
   await tap(button(/See all shows/), 1800);
 });
 
-// 8. A player channel's casting call: from the feed straight to drawing the wanted part.
+// 8. A player show waiting for drawings: from the feed straight to drawing the wanted part.
 await record('8-casting-call', 844, async ({ go, wait, tap, button, page, mark }) => {
   await go('splash.html?s=casting&reset=1');
   await page.setViewportSize({ width: 390, height: 844 });

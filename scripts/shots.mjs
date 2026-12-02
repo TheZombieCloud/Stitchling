@@ -51,6 +51,9 @@ await shot('inline-tryon', 'splash.html?s=vote&reset=1', false, async (p) => { a
 await shot('inline-swiped', 'splash.html?s=vote&reset=1', false, async (p) => { await p.locator('.strip').evaluate((el) => el.scrollBy({ left: 580 })); await p.waitForTimeout(700); });
 await shot('inline-just-voted', 'splash.html?s=vote&reset=1', false, async (p) => { await p.getByRole('button', { name: /Snowball/ }).click(); await p.waitForTimeout(700); await p.getByRole('button', { name: /^Vote for/ }).click(); await p.waitForTimeout(700); });
 await shot('inline-body', 'splash.html?s=body&reset=1');
+await shot('inline-hall-tab', 'splash.html?s=board&reset=1', false, async (p) => { await p.getByRole('tab', { name: /Hall of Fame/ }).click(); await p.waitForTimeout(500); });
+await shot('inline-name-panel', 'splash.html?s=finale&reset=1', false, async (p) => { await p.getByRole('button', { name: 'Suggest a name' }).click(); await p.locator('#creature-name').fill('Captain Noodle'); await p.waitForTimeout(300); });
+await shot('inline-named', 'splash.html?s=finale&reset=1', false, async (p) => { await p.getByRole('button', { name: 'Suggest a name' }).click(); await p.locator('#creature-name').fill('Captain Noodle'); await p.getByRole('button', { name: /^Suggest “/ }).click(); await p.waitForTimeout(900); });
 await shot('inline-ch', 'splash.html?s=ch&reset=1');
 await shot('inline-casting', 'splash.html?s=casting&reset=1');
 await page.setViewportSize({ width: 288, height: 512 });
@@ -109,6 +112,7 @@ await shot('lab-sent', 'lab.html?reset=1', true, async (p) => {
 });
 await shot('lab-body', 'lab.html?s=finale&reset=1', true);
 await shot('lab-after-body', 'lab.html?s=body&reset=1', true);
+await shot('lab-today', 'lab.html?reset=1', true, async (p) => { await p.getByRole('button', { name: /today's head/i }).click(); await p.waitForTimeout(500); });
 await shot('lab-review', 'review.html', true);
 await shot('lab-shows', 'lab.html', true, (p) => p.getByRole('tab', { name: 'Shows' }).click());
 await shot('lab-pitch', 'lab.html', true, async (p) => {
