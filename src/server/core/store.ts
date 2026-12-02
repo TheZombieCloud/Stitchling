@@ -1,0 +1,141 @@
+import { redis } from '@devvit/web/server';
+
+/*
+ * Redis keys (docs/SPEC.md section 5, extended for channels). The app runs on one
+ * subreddit. Each channel (the main show, "main", and player channels "c1", "c2", …) has
+ * its own creature and schedule, so the spec's per-game keys are prefixed with ch:{c}:.
+ * {s} season, {d} day in season, {u} user id (t2_…).
+ *
+ * Devvit Redis has no lists and no plain sets (docs: capabilities/server/redis.md), so the
+ * spec's "list" keys are sorted sets ordered by score, and "set" keys are hashes of id -> '1'.
+ *
+ * Per channel (prefix ch:{c}:)
+ *   meta                    hash   currentSeason, currentDay, dayState, basePatternId, ended
+ *   season:{s}              hash   base (base pattern id)
+ *   creature:{s}            hash   slot key -> partId
+ *   hist:{s}                zset   snapshot JSON -> day
+ *   day:{s}:{d}             hash   slot, options (JSON list of part ids), postId, resultCommentId, status,
+ *                                  casting, date, round
+ *   votes:{s}:{d}           hash   userId -> the option their last vote went to
+ *   voteCount:{s}:{d}       hash   userId -> votes they cast that day
+ *   voteAt:{s}:{d}          hash   userId -> when they last voted (ms)
+ *   tally:{s}:{d}           hash   option id (a part id, or fossilize / ascend) -> votes
+ *   lab:{s}:{slot}          zset   partId of each drawing waiting for that part's vote
+ *   artists:{s}             hash   non-developer artistId -> '1'
+ *   seasonWins:{s}          hash   artistId -> parts of theirs that won
+ *   resolved:{s}:{d}:{r}    string '1' once that day and round is resolved
+ *   resolveStep:{s}:{d}:{r} hash   which resolve steps are done
+ *   stats:{s}:{d}           hash   analytics counters (stats.ts)
+ *
+ * Global
+ *   channel:{c}             string ChannelDef JSON (player channels; main is built from the spec)
+ *   onAir                   zset   channelId -> channel number
+ *   pitch:{id}              hash   title, specs (JSON), authorId, authorName, status, createdAt, upvotes, channel
+ *   pitchUp:{id}            hash   userId -> '1'
+ *   pitchReports:{id}       hash   userId -> '1' (who reported a show idea)
+ *   pitchReported           zset   pitchId -> number of reports, until a moderator decides
+ *   board:post              string the pinned leaderboard post's id
+ *   pitches                 zset   approved pitchId -> upvotes
+ *   user:{u}                hash   name, streak, lastVotedDay, artistWins, badges, createdAt, flairOurs, votedAt
+ *   part:{id}               hash   channel, authorId, authorName, name, pixels, season, slot, status, createdAt,
+ *                                  createdSeason, createdDay, pitch, isLibrary, checked, upvotes, impressions
+ *   labUp:{partId}          hash   userId -> '1'
+ *   labImp:{partId}         hash   userId -> last day counted
+ *   reports:{partId}        hash   userId -> '1' (who reported a drawing)
+ *   reported                zset   partId -> number of reports, until a moderator decides
+ *   board:streaks           zset   userId -> streak when they last voted
+ *   board:artists           zset   userId -> parts of theirs stitched on, all time
+ *   library                 hash   partId -> JSON { slot, wins, matchups, retired } (main show only)
+ *   hall                    zset   entry JSON -> time
+ *   mine:{u}                zset   partId -> created time
+ *   postRef:{postId}        string JSON: { kind: 'day', c, s, d } | { kind: 'hall', c, s } | { kind: 'drawing', partId } | { kind: 'board' }
+ *   seq:part, seq:channel, seq:pitch   counters
+ */
+const ch = (c: string, rest: string) => `ch:${c}:${rest}`;
+
+export const K = {
+  meta: (c: string) => ch(c, 'meta'),
+  season: (c: string, s: number) => ch(c, `season:${s}`),
+  creature: (c: string, s: number) => ch(c, `creature:${s}`),
+  hist: (c: string, s: number) => ch(c, `hist:${s}`),
+  day: (c: string, s: number, d: number) => ch(c, `day:${s}:${d}`),
+  votes: (c: string, s: number, d: number) => ch(c, `votes:${s}:${d}`),
+  tally: (c: string, s: number, d: number) => ch(c, `tally:${s}:${d}`),
+  /** hash userId -> votes they cast that day; and userId -> when they last voted (ms). */
+  voteCount: (c: string, s: number, d: number) => ch(c, `voteCount:${s}:${d}`),
+  voteAt: (c: string, s: number, d: number) => ch(c, `voteAt:${s}:${d}`),
+  lab: (c: string, s: number, slot: string) => ch(c, `lab:${s}:${slot}`),
+  artists: (c: string, s: number) => ch(c, `artists:${s}`),
+  seasonWins: (c: string, s: number) => ch(c, `seasonWins:${s}`),
+  resolved: (c: string, s: number, d: number, r: number) => ch(c, `resolved:${s}:${d}:${r}`),
+  resolveStep: (c: string, s: number, d: number, r: number) => ch(c, `resolveStep:${s}:${d}:${r}`),
+  resolveLock: (c: string, s: number, d: number, r: number) => ch(c, `resolveLock:${s}:${d}:${r}`),
+  stats: (c: string, s: number, d: number) => ch(c, `stats:${s}:${d}`),
+
+  channel: (c: string) => `channel:${c}`,
+  onAir: 'onAir',
+  pitch: (id: string) => `pitch:${id}`,
+  pitchUp: (id: string) => `pitchUp:${id}`,
+  pitchReports: (id: string) => `pitchReports:${id}`,
+  pitchReported: 'pitchReported',
+  boardPost: 'board:post',
+  pitches: 'pitches',
+  user: (u: string) => `user:${u}`,
+  /** string "channel|postId": the show a viewer flipped to on a post, so the Lab opened from it follows. */
+  tuned: (u: string) => `tuned:${u}`,
+  part: (id: string) => `part:${id}`,
+  labUp: (id: string) => `labUp:${id}`,
+  labImp: (id: string) => `labImp:${id}`,
+  reports: (partId: string) => `reports:${partId}`,
+  reported: 'reported',
+  boardStreaks: 'board:streaks',
+  boardArtists: 'board:artists',
+  library: 'library',
+  hall: 'hall',
+  mine: (u: string) => `mine:${u}`,
+  postRef: (postId: string) => `postRef:${postId}`,
+  seqPart: 'seq:part',
+  seqChannel: 'seq:channel',
+  seqPitch: 'seq:pitch',
+  modCache: (u: string) => `modCache:${u}`,
+};
+
+export type DayState = 'open' | 'cutoff' | 'closed';
+
+export type Meta = { season: number; day: number; dayState: DayState; base: string; ended: boolean };
+
+export const getMeta = async (c: string): Promise<Meta | null> => {
+  const m = await redis.hGetAll(K.meta(c));
+  const season = Number(m.currentSeason);
+  if (!season) return null;
+  const state = m.dayState === 'cutoff' || m.dayState === 'closed' ? m.dayState : 'open';
+  return { season, day: Number(m.currentDay), dayState: state, base: m.basePatternId ?? '', ended: m.ended === '1' };
+};
+
+export const num = (v: string | undefined | null) => (v ? Number(v) || 0 : 0);
+
+/** Members of a sorted set, lowest score first. */
+export const zAll = async (key: string) => (await redis.zRange(key, 0, -1)).map((m) => m.member);
+
+export type PostRef = { kind: 'day'; c: string; s: number; d: number } | { kind: 'hall'; c: string; s: number } | { kind: 'drawing'; partId: string } | { kind: 'board' };
+
+export const getPostRef = async (postId: string | undefined): Promise<PostRef | null> => {
+  if (!postId) return null;
+  const raw = await redis.get(K.postRef(postId));
+  if (!raw) return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (typeof v !== 'object' || v === null) return null;
+    const kind = Reflect.get(v, 'kind');
+    const c = String(Reflect.get(v, 'c') ?? 'main');
+    if (kind === 'day') return { kind, c, s: Number(Reflect.get(v, 's')), d: Number(Reflect.get(v, 'd')) };
+    if (kind === 'hall') return { kind, c, s: Number(Reflect.get(v, 's')) };
+    if (kind === 'drawing') return { kind, partId: String(Reflect.get(v, 'partId')) };
+    if (kind === 'board') return { kind };
+  } catch {
+    // fall through
+  }
+  return null;
+};
+
+export const setPostRef = (postId: string, ref: PostRef) => redis.set(K.postRef(postId), JSON.stringify(ref));

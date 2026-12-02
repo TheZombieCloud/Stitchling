@@ -1,0 +1,1304 @@
+@import '@fontsource/barlow/latin-500.css';
+@import '@fontsource/barlow/latin-700.css';
+@import '@fontsource/barlow-condensed/latin-600.css';
+@import '@fontsource/barlow-condensed/latin-800.css';
+
+/*
+ * Stitchling TV: each day is a live episode. The post is a broadcast frame: a LIVE bug and
+ * countdown, the creature on a spotlit stage, a lower-third with the question and a news
+ * ticker, and the two contestants (the two player drawings). Tapping a contestant votes.
+ */
+:root {
+  --studio: #120d26;
+  --studio-2: #1d1640;
+  --night: #07060f;
+  --text: #ffffff;
+  --soft: #c9c2ea;
+  --dim: #8d84b8;
+  --gold: #ffcf2e;
+  --live: #ff2d55;
+  --opt-a: #ff8a3d;
+  --opt-b: #4ab3ff;
+  --head: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --body: 'Barlow', system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  color: var(--text);
+  font: 500 14px/1.35 var(--body);
+  -webkit-tap-highlight-color: transparent;
+  background: radial-gradient(ellipse 80% 50% at 50% 38%, #3a2b6b 0%, var(--studio) 62%, var(--night) 100%) fixed var(--studio);
+}
+#root {
+  height: 100%;
+}
+h1,
+h2,
+h3 {
+  font-family: var(--head);
+  font-weight: 800;
+  margin: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  text-wrap: balance;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+input {
+  font: inherit;
+  color: var(--text);
+}
+canvas.px {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
+}
+.soft {
+  color: var(--soft);
+}
+.small {
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------ the broadcast frame (max 512 tall) */
+.tv {
+  position: relative;
+  height: 100%;
+  max-height: 512px;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 10px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow: hidden;
+}
+.tv::after {
+  /* scanlines */
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.022) 0 1px, transparent 1px 3px);
+  pointer-events: none;
+}
+.bug {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  font: 800 13px/1 var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.bug > span {
+  padding: 4px 7px;
+  display: flex;
+  align-items: center;
+}
+.bug .on {
+  background: var(--live);
+  gap: 5px;
+}
+.bug .on::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fff;
+  animation: blink 1s steps(2) infinite;
+}
+.bug .off {
+  background: var(--dim);
+  color: var(--studio);
+}
+.bug .ep {
+  background: #fff;
+  color: var(--studio);
+}
+.bug .clock {
+  background: rgba(0, 0, 0, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+.bug .grow {
+  flex: 1;
+  background: none;
+}
+.bug .channel {
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  padding-right: 0;
+}
+@keyframes blink {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+/* the stage: the creature in a spotlight */
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.stage::before {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  width: 240px;
+  height: 36px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(255, 230, 150, 0.3), transparent 70%);
+}
+.stage::after {
+  content: '';
+  position: absolute;
+  top: -12px;
+  bottom: 0;
+  width: 260px;
+  background: linear-gradient(rgba(255, 240, 200, 0.13), transparent 85%);
+  clip-path: polygon(40% 0, 60% 0, 100% 100%, 0 100%);
+  pointer-events: none;
+}
+.stage canvas.px {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 10px 12px rgba(0, 0, 0, 0.6));
+}
+/* the creature fills the stage; a single drawing keeps its own shape */
+.stage canvas.creature {
+  width: 192px !important;
+  height: 192px !important;
+}
+.stage .tag {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  font: 800 12px/1 var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  color: var(--studio);
+  white-space: nowrap;
+  max-width: 96%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tag.a {
+  background: var(--opt-a);
+}
+.tag.b {
+  background: var(--opt-b);
+}
+.tag.gold {
+  background: var(--gold);
+}
+
+/* the lower third */
+.third {
+  margin: 0 -10px;
+}
+.kicker {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  background: var(--gold);
+  color: var(--studio);
+  font: 800 12px/1 var(--head);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+}
+.headline {
+  background: #fff;
+  color: var(--studio);
+  font: 800 22px/1.05 var(--head);
+  text-transform: uppercase;
+  padding: 6px 10px;
+}
+.headline em {
+  font-style: normal;
+  color: #b5179e;
+}
+.ticker {
+  background: var(--night);
+  color: var(--soft);
+  font: 600 12px/1 var(--body);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 6px 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ticker .run {
+  display: inline-block;
+  padding-left: 10px;
+  animation: crawl 22s linear infinite;
+}
+.ticker b {
+  color: var(--gold);
+  font-weight: 700;
+}
+.ticker i {
+  font-style: normal;
+  color: var(--dim);
+  margin: 0 10px;
+}
+@keyframes crawl {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* the drawings in the vote: a strip you swipe sideways, leaders first */
+.strip {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  margin: 0 -10px;
+  padding: 2px calc(50% - 68px);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.strip::-webkit-scrollbar {
+  display: none;
+}
+.pick {
+  flex: 0 0 136px;
+  scroll-snap-align: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 58px;
+  padding: 5px 6px 5px 0;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  text-align: left;
+  opacity: 0.85;
+  transition: opacity 0.15s, background 0.15s, transform 0.15s;
+}
+.pick.on {
+  opacity: 1;
+  background: #fff;
+  color: var(--studio);
+  transform: scale(1.04);
+}
+.pick .place {
+  align-self: stretch;
+  flex: 0 0 22px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.14);
+  font: 800 15px/1 var(--head);
+}
+.pick.on .place {
+  background: var(--live);
+  color: #fff;
+}
+.pick .thumb {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+.pick .txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pick .nm {
+  font: 800 14px/1 var(--head);
+  text-transform: uppercase;
+}
+.pick .by {
+  font: 600 10.5px/1.1 var(--body);
+  opacity: 0.7;
+}
+/* two options (a small vote, or the finale) sit side by side: nothing to swipe */
+.strip.few {
+  margin: 0;
+  padding: 2px 0;
+  overflow: visible;
+}
+.strip.few .pick {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.strip.few .pick.on {
+  transform: none;
+}
+/* how it is doing against the leader: a bar, never a number */
+.pick .share {
+  height: 4px;
+  background: rgba(128, 128, 128, 0.35);
+}
+.pick .share i {
+  display: block;
+  height: 100%;
+  background: var(--gold);
+  transition: width 0.4s;
+}
+.pick.on .share i {
+  background: var(--live);
+}
+
+/* a closed day: the top drawings and their share of the votes */
+.podium {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.podium li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding-right: 8px;
+  background: rgba(0, 0, 0, 0.5);
+  font: 800 13px/1 var(--head);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.podium .place {
+  align-self: stretch;
+  flex: 0 0 22px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.14);
+}
+.podium .nm {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.podium .by {
+  flex: 1;
+  min-width: 0;
+  font: 600 11px/1 var(--body);
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--soft);
+}
+.podium b {
+  margin-left: auto;
+}
+.podium .won {
+  color: var(--gold);
+}
+.podium .won .place {
+  background: var(--gold);
+  color: var(--studio);
+}
+.status {
+  font: 600 12.5px/1.3 var(--body);
+  color: var(--soft);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status b {
+  color: #fff;
+}
+
+/* the one big button */
+.cta {
+  border: 0;
+  min-height: 52px;
+  padding: 8px 14px;
+  font: 800 21px/1 var(--head);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--studio);
+  background: var(--gold);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+.cta:active {
+  transform: translateY(1px);
+}
+/* after a vote: the vote button and the Draw button side by side */
+.duo {
+  display: flex;
+  gap: 7px;
+}
+.duo .cta {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 16px;
+  line-height: 1.1;
+  text-align: center;
+  padding: 6px 8px;
+}
+.cta.alt {
+  background: transparent;
+  color: #fff;
+  box-shadow: inset 0 0 0 2px var(--gold);
+}
+.cta:disabled {
+  background: #353055;
+  color: #a59fc6;
+  box-shadow: none;
+  cursor: default;
+}
+.links {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  font-size: 12px;
+  min-height: 16px;
+}
+.link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-size: inherit;
+}
+.hint {
+  font: 600 12px/1.2 var(--body);
+  color: var(--soft);
+  text-align: center;
+}
+.err {
+  color: #ff8aa0;
+  font-size: 12px;
+  text-align: center;
+}
+.note {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 10px 12px;
+  color: var(--soft);
+  text-align: center;
+}
+
+/* finale and Hall credits */
+.credits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11.5px;
+  background: rgba(0, 0, 0, 0.45);
+  padding: 6px 8px;
+}
+.credits div {
+  display: grid;
+  grid-template-columns: 62px 1fr auto;
+  gap: 6px;
+  align-items: baseline;
+}
+.credits b {
+  font: 800 11px var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+.clip {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 360px) {
+  .stage canvas.creature {
+    width: 144px !important;
+    height: 144px !important;
+  }
+  .headline {
+    font-size: 19px;
+  }
+  .pick {
+    flex-basis: 128px;
+  }
+  .bug .channel {
+    display: none;
+  }
+  .palette {
+    grid-template-columns: repeat(9, 24px);
+    gap: 4px;
+  }
+  .swatch {
+    width: 24px;
+    height: 24px;
+    border-width: 2px;
+  }
+  .swatch.any {
+    height: auto;
+  }
+}
+
+/* ------------------------------------------------------------ the Lab (expanded): backstage */
+.lab {
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 12px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lab h1 {
+  font-size: 30px;
+  line-height: 1;
+}
+.lab h1 em {
+  font-style: normal;
+  color: var(--gold);
+}
+.lab h2 {
+  font-size: 18px;
+}
+.tabs {
+  display: flex;
+  gap: 4px;
+}
+.tabs button {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.06);
+  border: 0;
+  padding: 9px 4px;
+  font: 800 15px var(--head);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--soft);
+}
+.tabs button.on {
+  background: #fff;
+  color: var(--studio);
+}
+.frame {
+  align-self: center;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+.previewrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+}
+.previewrow .field {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.monitor {
+  flex: 0 0 auto;
+  width: 156px;
+  height: 156px;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 50% 40%, #3a2b6b, var(--night));
+  border: 2px solid rgba(255, 255, 255, 0.2);
+}
+/* two rows of eight: a light colour on top, its darker partner under it */
+.palette {
+  display: grid;
+  grid-template-columns: repeat(9, 34px);
+  gap: 6px;
+  justify-content: center;
+}
+/* "any colour": a tall rainbow key beside the two rows; it shows the colour once one is picked */
+.swatch.any {
+  grid-column: 9;
+  grid-row: 1 / span 2;
+  height: auto;
+  border-radius: 17px;
+  background: conic-gradient(#ff4d4d, #ffd24d, #5be05b, #4dd2ff, #6a5bff, #ff4dd2, #ff4d4d);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font: 800 18px/1 var(--head);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+.picker .shade {
+  position: relative;
+  height: 132px;
+  touch-action: none;
+  cursor: crosshair;
+}
+.picker .hue {
+  position: relative;
+  height: 22px;
+  touch-action: none;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+.picker .shade i,
+.picker .hue i {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+.picker .hue i {
+  top: 50%;
+  background: transparent;
+}
+.hexrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hexrow .chip {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border: 2px solid rgba(255, 255, 255, 0.6);
+}
+.hexrow label {
+  font: 800 13px/1 var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--soft);
+}
+.hexbox {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  font: 600 16px/1 ui-monospace, Menlo, Consolas, monospace;
+}
+.hexbox input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+  font: inherit;
+  padding: 9px 0;
+  text-transform: uppercase;
+}
+.hexbox input:focus {
+  outline: none;
+}
+.hexbox:focus-within {
+  border-color: var(--gold);
+}
+.hexrow .btn {
+  flex: 0 0 auto;
+}
+.ownrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mini {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--studio);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3);
+}
+.mini.on {
+  box-shadow: 0 0 0 2px var(--gold);
+}
+.swatch {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid var(--studio);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+  padding: 0;
+}
+.swatch.on {
+  box-shadow: 0 0 0 3px var(--gold);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.field label {
+  font: 800 13px var(--head);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--soft);
+}
+.field input {
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  padding: 10px;
+}
+.field input:focus {
+  outline: 2px solid var(--gold);
+  border-color: transparent;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--soft);
+}
+.cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 6px 8px;
+  background: rgba(255, 255, 255, 0.07);
+  border-top: 4px solid var(--c, rgba(255, 255, 255, 0.2));
+  text-align: center;
+  min-width: 0;
+}
+.card.on {
+  --c: var(--gold);
+}
+.card .nm {
+  font: 800 15px/1 var(--head);
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.card .by {
+  font-size: 11px;
+  color: var(--soft);
+}
+.card .badge {
+  font: 800 11px var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.15);
+  padding: 3px 6px;
+}
+.btn {
+  border: 0;
+  padding: 8px 12px;
+  min-height: 38px;
+  font: 800 14px var(--head);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.btn.gold {
+  background: var(--gold);
+  color: var(--studio);
+}
+.btn.ghost {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.row {
+  display: flex;
+  gap: 8px;
+}
+.row > * {
+  flex: 1;
+}
+.panel {
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 10px;
+}
+.cta-hint {
+  min-height: 52px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font: 800 16px var(--head);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--soft);
+  padding: 6px 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bug .on::before,
+  .ticker .run {
+    animation: none;
+  }
+}
+
+/* Lab toolbar */
+.tools {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.tool {
+  border: 0;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--soft);
+  min-height: 40px;
+  padding: 4px 9px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font: 800 13px var(--head);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.tool .glyph {
+  font: 700 17px/1 var(--body);
+}
+.tool.on {
+  background: var(--gold);
+  color: var(--studio);
+}
+.tool:disabled {
+  opacity: 0.35;
+}
+.sizes {
+  display: flex;
+  gap: 2px;
+}
+.tool.size {
+  width: 40px;
+  justify-content: center;
+  padding: 0;
+}
+.tool.size i {
+  display: block;
+  background: currentColor;
+}
+
+.bug .cast {
+  background: var(--gold);
+  color: var(--studio);
+}
+
+/* the pitch maker and the lineup */
+.partlist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.partrow {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.04);
+}
+.partrow.on {
+  background: rgba(255, 207, 46, 0.14);
+  box-shadow: inset 3px 0 0 var(--gold);
+}
+.partrow input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  padding: 8px;
+}
+.partrow .dot {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  font: 800 14px var(--head);
+  color: var(--studio);
+  flex: 0 0 auto;
+}
+.tool.small {
+  min-height: 34px;
+  padding: 2px 8px;
+}
+.show {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.show-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.show-txt .nm {
+  font: 800 18px/1 var(--head);
+  text-transform: uppercase;
+}
+.show-txt .badge {
+  align-self: flex-start;
+  font: 800 11px var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.15);
+  padding: 3px 6px;
+}
+
+/* ------------------------------------------------------------ plain-words pass */
+/* "How it works": the three things a new player needs, over the post */
+.help {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  padding: 16px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--night);
+}
+.help h2 {
+  font: 800 24px/1 var(--head);
+  text-transform: uppercase;
+  color: var(--gold);
+}
+.help ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  counter-reset: step;
+}
+.help .cta {
+  margin-top: auto;
+}
+.help li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 38px;
+  min-height: 28px;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.help li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  background: var(--gold);
+  color: var(--studio);
+  font: 800 16px/1 var(--head);
+}
+.help li b {
+  font: 800 15px var(--head);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.link:disabled {
+  opacity: 0.35;
+  text-decoration: none;
+}
+.link.left {
+  align-self: flex-start;
+  font-size: 12.5px;
+  padding: 4px 0;
+}
+
+/* the Lab: one heading and one line per tab */
+.heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lead {
+  margin: 0;
+  color: var(--soft);
+  font-size: 14px;
+  line-height: 1.3;
+}
+.caption {
+  font-size: 12.5px;
+  color: var(--soft);
+  text-align: center;
+}
+.caption b {
+  color: var(--gold);
+}
+.next {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+.next li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: 8px;
+}
+.next li::before {
+  content: counter(step);
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  background: var(--gold);
+  color: var(--studio);
+  font: 800 13px/1 var(--head);
+}
+.panel.sent {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.panel.sent canvas {
+  flex: 0 0 auto;
+}
+/* one part's editor in the pitch maker */
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.seg button {
+  border: 0;
+  min-height: 38px;
+  padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--soft);
+  font: 800 14px/1 var(--head);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.seg button.on {
+  background: var(--gold);
+  color: var(--studio);
+}
+
+/* ------------------------------------------------------------ the row of channels: every show on air, equal */
+.chans {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+.chan {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px 0 0;
+  border: 0;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--soft);
+  font: 800 12.5px/1 var(--head);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: left;
+}
+.chan b {
+  flex: 0 0 auto;
+  align-self: stretch;
+  min-width: 24px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 14px;
+}
+.chan .t {
+  flex: 1;
+  min-width: 0;
+}
+.chan i {
+  flex: 0 0 auto;
+  font-style: normal;
+  color: #5be05b;
+}
+.chan.on {
+  background: #fff;
+  color: var(--studio);
+}
+.chan.on b {
+  background: var(--live);
+}
+.chan.on i {
+  color: #17803a;
+}
+.chan.new {
+  flex: 0 0 auto;
+  padding: 0 9px;
+  justify-content: center;
+  background: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 207, 46, 0.6);
+  color: var(--gold);
+}
+@media (max-width: 360px) {
+  /* narrow feeds: only the show you're on keeps its name */
+  .chan:not(.on):not(.new) {
+    flex: 0 0 auto;
+    padding: 0;
+  }
+  .chan:not(.on):not(.new) .t {
+    display: none;
+  }
+  .chan:not(.on):not(.new) i {
+    padding-right: 5px;
+  }
+}
+
+/* ------------------------------------------------------------ the leaderboard, over the post */
+.board .ranks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  min-height: 0;
+}
+.rank h3 {
+  font: 800 14px/1 var(--head);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--soft);
+  margin: 0 0 6px;
+}
+/* these rows are a ranking, not the numbered steps of "How it works" */
+.board .rank ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  counter-reset: rank;
+}
+.board .rank li {
+  counter-increment: rank;
+  position: static;
+  padding: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 13px;
+  line-height: 1.2;
+}
+.board .rank li::before {
+  content: counter(rank);
+  position: static;
+  width: auto;
+  height: auto;
+  display: block;
+  background: none;
+  color: var(--gold);
+  font: 800 14px/1 var(--head);
+}
+.board .rank li b {
+  font: 800 13px/1 var(--head);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.board .you {
+  margin: 0;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 13px;
+}
+.board .you b {
+  color: var(--gold);
+}
+/* the Lab: reporting a drawing is small and out of the way */
+.link.report {
+  font-size: 11.5px;
+  opacity: 0.75;
+}
+
+/* the leaderboard as its own post */
+.board.standing {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+/* a show on air, in the Shows tab */
+.panel.onnow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.panel.onnow .num {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: var(--live);
+  font: 800 18px/1 var(--head);
+}
+.panel.onnow .show-txt {
+  flex: 1;
+  min-width: 0;
+}
+.panel.onnow .btn {
+  flex: 0 0 auto;
+}

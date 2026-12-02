@@ -1,0 +1,107 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "stitchling-app",
+  "post": {
+    "dir": "dist/client",
+    "entrypoints": {
+      "default": {
+        "inline": true,
+        "entry": "splash.html",
+        "height": "tall"
+      },
+      "lab": {
+        "entry": "lab.html"
+      },
+      "review": {
+        "entry": "review.html"
+      },
+      "shows": {
+        "entry": "shows.html"
+      }
+    }
+  },
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.cjs"
+  },
+  "permissions": {
+    "redis": true,
+    "reddit": {
+      "enable": true,
+      "scope": "user",
+      "asUser": [
+        "SUBMIT_POST",
+        "SUBMIT_COMMENT",
+        "SUBSCRIBE_TO_SUBREDDIT"
+      ]
+    }
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "Stitchling: start season",
+        "description": "First run: start season 1 and make the day 1 post",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/start-season"
+      },
+      {
+        "label": "Stitchling: review show ideas",
+        "description": "Keep or remove the show ideas players pitched",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/review"
+      },
+      {
+        "label": "Stitchling: stats",
+        "description": "Voters, artists, drawings and moderator time for this season",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/stats"
+      },
+      {
+        "label": "Stitchling: advance to the next day (testing)",
+        "description": "Close the Lab and resolve today now, to test a season quickly",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/advance-day"
+      },
+      {
+        "label": "Stitchling: delete my data",
+        "description": "Remove your streak, wins, badges and streak flair",
+        "location": "subreddit",
+        "endpoint": "/internal/menu/delete-my-data"
+      }
+    ]
+  },
+  "forms": {
+    "stats": "/internal/form/stats",
+    "deleteMyData": "/internal/form/delete-my-data"
+  },
+  "scheduler": {
+    "tasks": {
+      "labCutoff": {
+        "endpoint": "/internal/scheduler/lab-cutoff",
+        "cron": "*/5 * * * *"
+      },
+      "resolveDay": {
+        "endpoint": "/internal/scheduler/resolve-day",
+        "cron": "0 0 * * *"
+      },
+      "resolveDayCatchUp": {
+        "endpoint": "/internal/scheduler/resolve-day",
+        "cron": "*/15 * * * *"
+      }
+    }
+  },
+  "triggers": {
+    "onPostDelete": "/internal/triggers/on-post-delete"
+  },
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "vite build"
+  },
+  "dev": {
+    "subreddit": "stitchling_app_dev"
+  }
+}
